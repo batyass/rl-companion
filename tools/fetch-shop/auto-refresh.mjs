@@ -1,35 +1,34 @@
 // Auto-refresh for the RL shop data pipeline.
 //
 // The in-game shop rotates daily, so this module watches
-// tools/fetch-shop/out/shop.json and re-runs the fetch pipeline in the
-// background whenever the data goes stale — the site then always shows
-// today's items with no manual steps.
+// app/public/shop.json and re-runs tools/fetch-shop/fetch-itemshop.py in the
+// background whenever the data goes stale — the site then always shows today's
+// items with no manual steps.
 //
 // Guardrails:
-//  - a state file throttles failed attempts to one per hour, so an expired
-//    Epic token logs a clear message instead of retrying in a tight loop
+//  - a state file throttles failed attempts to one per hour, so a network
+//    outage logs a clear message instead of retrying in a tight loop
 //  - the refresh child runs detached, so it survives the server process
-//  - refresh.sh is invoked with --no-login, so a dead token fails fast
-//    instead of blocking forever on the interactive browser login
+//  - the fetch script writes atomically and refuses to overwrite a good file
+//    with a failed or smaller answer (see fetch-itemshop.py)
 //
-// ESM so it bundles cleanly into Vite's config (a CJS sibling breaks
-// esbuild's config bundling); server.js (CJS) loads it via require(esm),
-// which Node >= 22.12 supports.
+// ESM so it bundles cleanly into Vite's config; server.js (CJS) loads it via
+// require(esm), which Node >= 22.12 supports.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SHOP_DIR = path.dirname(fileURLToPath(import.meta.url));
-const SHOP_FILE = path.join(SHOP_DIR, "out", "shop.json");
+const ROOT_DIR = path.resolve(SHOP_DIR, "..", "..");
+const SHOP_FILE = path.join(ROOT_DIR, "app", "public", "shop.json");
+const FETCH_SCRIPT = path.join(SHOP_DIR, "fetch-itemshop.py");
 const LOG_FILE = path.join(SHOP_DIR, "refresh.log");
 const STATE_FILE = path.join(SHOP_DIR, ".auto-refresh-state");
 
 // Refresh when the data is older than this. This is a fallback safety net:
 // the primary trigger is rotation-aware scheduling (see installAutoRefresh),
-// which fires shortly after the earliest item endDate in the data, so the
-// site tracks rlshop.gg's actual rotation times instead of lagging up to
-// STALE_MS behind them.
+// which fires shortly after the earliest item endDate in the data.
 const STALE_MS = 2 * 60 * 60 * 1000;
 // Don't retry a failed refresh more than once an hour.
 const RETRY_MS = 60 * 60 * 1000;
@@ -82,10 +81,9 @@ let running = false;
 
 // opts:
 //  - force: refresh even when the data file is younger than STALE_MS — used
-//    by the rotation trigger, which fires right at the endDate and must not
-//    be pushed to the 2-hour fallback cadence by a recent fallback refresh.
-//  - onDone(code): called with the refresh.sh exit code after the child
-//    finishes (only when a refresh was actually started).
+//    by the rotation trigger, which fires right at the endDate.
+//  - onDone(code): called with the fetch script exit code after it finishes
+//    (only when a refresh was actually started).
 export function maybeRefresh(opts = {}) {
   if (running) return false;
   if (!opts.force && !isStale()) return false;
@@ -111,15 +109,15 @@ export function maybeRefresh(opts = {}) {
   };
 
   const reason = opts.force ? "rotation" : "stale data";
-  write(`\n[${stamp()}] auto-refresh: ${reason}, running refresh.sh --no-login\n`);
+  write(`\n[${stamp()}] auto-refresh: ${reason}, running fetch-itemshop.py\n`);
 
-  const child = spawn("bash", [path.join(SHOP_DIR, "refresh.sh"), "--no-login"], {
+  const child = spawn("python3", [FETCH_SCRIPT, "--quiet"], {
     detached: true,
     stdio: ["ignore", log, log],
   });
   child.unref();
   child.on("exit", (code) => {
-    write(`[${stamp()}] auto-refresh: refresh.sh finished (exit ${code})\n`);
+    write(`[${stamp()}] auto-refresh: fetch-itemshop.py finished (exit ${code})\n`);
     if (log) {
       try {
         fs.closeSync(log);
@@ -160,11 +158,7 @@ export function installAutoRefresh(intervalMs = 60 * 60 * 1000) {
   );
 
   // Re-arm the rotation timer after any successful refresh, from the freshly
-  // written file. Previously the timer re-armed synchronously right after
-  // spawning the (detached) refresh child — while the old file was still on
-  // disk — so just past a rotation it found no future endDate and the
-  // rotation-aware trigger was lost for the rest of the process lifetime,
-  // leaving refreshes to the 2-hour fallback cadence.
+  // written file.
   let rotationTimer;
   const armRotation = () => {
     if (rotationTimer) clearTimeout(rotationTimer);
@@ -182,9 +176,6 @@ export function installAutoRefresh(intervalMs = 60 * 60 * 1000) {
       `[${new Date().toISOString()}] auto-refresh: next rotation ${new Date(next * 1000).toISOString()}, refreshing in ${Math.round(delay / 60000)} min\n`
     );
     rotationTimer = setTimeout(() => {
-      // The rotation has arrived: force a refresh even if the file is
-      // younger than STALE_MS, so a fallback refresh minutes before 9pm
-      // can't delay the rotation update. The retry throttle still applies.
       maybeRefresh({
         force: true,
         onDone: (code) => {
@@ -196,8 +187,7 @@ export function installAutoRefresh(intervalMs = 60 * 60 * 1000) {
   };
 
   // Fallback path: refresh only when the data is actually stale, and re-arm
-  // the rotation timer once a refresh lands (the fresh file may carry a
-  // future endDate even when the startup data had none).
+  // the rotation timer once a refresh lands.
   const refresh = () => {
     maybeRefresh({
       onDone: (code) => {

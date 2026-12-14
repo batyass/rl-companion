@@ -59,15 +59,32 @@ public final class ShopViewModel: ObservableObject {
     // MARK: - Private Properties
 
     private var countdownTimer: AnyCancellable?
+    private var lastRotationBoundary: Date?
+    private var isFetching = false
     private let wishlistStorageKey = "rl_companion_wishlist_ids"
     private let cacheFileName = "rl_shop_disk_cache.json"
 
     // Remote Endpoints (Primary CDN + GitHub Pages fallback + Local dev)
-    private let remoteEndpoints: [URL] = [
-        URL(string: "https://batyass.github.io/rl-companion/shop.json")!,
-        URL(string: "https://batyass.github.io/rl-companion/data/shop.json")!,
-        URL(string: "http://127.0.0.1:4173/api/shop")!
-    ]
+    private let remoteEndpoints: [URL] = ShopViewModel.mirrorEndpoints()
+
+    /// Mirrors the published site by default. `RL_SHOP_BASE_URL` points the
+    /// app at another copy of it (e.g. `http://127.0.0.1:4173/`), and artwork
+    /// is resolved against the same origin so data and art never disagree.
+    private static func mirrorEndpoints() -> [URL] {
+        let raw = ProcessInfo.processInfo.environment["RL_SHOP_BASE_URL"] ?? ""
+        if !raw.isEmpty, let base = URL(string: raw) {
+            let normalized = raw.hasSuffix("/") ? raw : raw + "/"
+            ShopItem.artworkBaseURL = normalized
+            return [
+                URL(string: normalized + "api/shop")!,
+                URL(string: normalized + "shop.json")!
+            ]
+        }
+        return [
+            URL(string: "https://batyass.github.io/rl-companion/shop.json")!,
+            URL(string: "http://127.0.0.1:4173/api/shop")!
+        ]
+    }
 
     // MARK: - Sort Options
 
@@ -84,7 +101,13 @@ public final class ShopViewModel: ObservableObject {
     // MARK: - Initializer
 
     public init(autoFetch: Bool = true) {
-        if let envTheme = ProcessInfo.processInfo.environment["RL_APP_THEME"],
+        if ProcessInfo.processInfo.arguments.contains("-theme-light") {
+            self.currentTheme = .light
+        } else if ProcessInfo.processInfo.arguments.contains("-theme-dark") {
+            self.currentTheme = .dark
+        } else if ProcessInfo.processInfo.arguments.contains("-theme-system") {
+            self.currentTheme = .system
+        } else if let envTheme = ProcessInfo.processInfo.environment["RL_APP_THEME"],
            let theme = AppTheme(rawValue: envTheme.lowercased()) {
             self.currentTheme = theme
         } else if let savedThemeRaw = UserDefaults.standard.string(forKey: "rl_app_theme"),
@@ -189,16 +212,13 @@ public final class ShopViewModel: ObservableObject {
         featuredItems.first { $0.rarity == .blackMarket } ?? featuredItems.first ?? items.first
     }
 
-    private let trademarkCollabShops: Set<String> = [
-        "cadillac-blackwing",
-        "lamborghini-doja-cat",
-        "jeep-wrangler-tomb-raider",
-        "chrysler-pacifica",
-        "cybertruck",
-        "beskar",
-        "bttf",
-        "mclaren"
+    private let firstPartyBundleShops: Set<String> = [
+        "bundles",
+        "electric-wave",
+        "rocket-league-world-championship",
+        "rocket-league-worlds-legacy"
     ]
+
 
     public var featuredItems: [ShopItem] {
         items.filter { ($0.shop?.lowercased() ?? "") == "featured" }
@@ -213,20 +233,11 @@ public final class ShopViewModel: ObservableObject {
     }
 
     public var collabItems: [ShopItem] {
-        items.filter { item in
-            guard let s = item.shop?.lowercased() else { return false }
-            return trademarkCollabShops.contains(s)
-        }
+        items.filter { ($0.shopKind ?? "").lowercased() == "collab" }
     }
 
     public var bundleItems: [ShopItem] {
-        items.filter { item in
-            let s = item.shop?.lowercased() ?? ""
-            if s == "featured" || s == "supersonic" || s == "rlcs" || trademarkCollabShops.contains(s) {
-                return false
-            }
-            return !item.contents.isEmpty || s == "bundles"
-        }
+        items.filter { ($0.shopKind ?? "").lowercased() == "bundle" }
     }
 
     public var rlcsItems: [ShopItem] {
@@ -234,7 +245,14 @@ public final class ShopViewModel: ObservableObject {
     }
 
     public var wishlistedItems: [ShopItem] {
-        items.filter { wishlistIDs.contains($0.id) }
+        var result: [ShopItem] = items.filter { wishlistIDs.contains($0.id) }
+        let allSubItems = items.flatMap { $0.contents.map { $0.asShopItem } }
+        for sub in allSubItems {
+            if wishlistIDs.contains(sub.id) && !result.contains(where: { $0.id == sub.id }) {
+                result.append(sub)
+            }
+        }
+        return result
     }
 
     public var wishlistTotalCredits: Int {
@@ -275,66 +293,124 @@ public final class ShopViewModel: ObservableObject {
     /// 3. Bundle shop.json (embedded local resource)
     /// 4. Hardcoded seed data
     public func fetchShop() async {
+        guard !isFetching else { return }
+        isFetching = true
         isLoading = true
         errorMessage = nil
         networkError = nil
-
-        // Always check authentic local shop data first
-        if let localData = loadLocalShopData(), !localData.items.isEmpty {
-            self.items = localData.items
-            self.lastUpdated = Date()
-            self.isOffline = false
-            self.isUsingCache = false
-            self.errorMessage = nil
-            self.networkError = nil
-            self.isLoading = false
-            return
+        defer {
+            isFetching = false
+            isLoading = false
         }
 
-        // 1. Attempt remote fetch via URLSession
-        var lastCaughtError: Error?
+        // Three snapshots can disagree: the live mirror, the payload cached on
+        // disk, and the rotation baked into this build. Keep the newest one — a
+        // mirror that is briefly stale (between two daily deploys, say) must not
+        // overwrite fresher bundled data, which is how the app ended up showing
+        // pre-redesign items with no artwork. A newer live payload still wins.
+        var candidates: [(payload: ShopData, isRemote: Bool, raw: Data?)] = []
+        if let bundled = loadLocalShopData(), !bundled.items.isEmpty {
+            candidates.append((bundled, false, nil))
+        }
+        if let cached = loadFromDiskCache(), !cached.items.isEmpty {
+            candidates.append((cached, false, nil))
+        }
+
         for endpoint in remoteEndpoints {
             do {
                 let data = try await fetchFromURL(endpoint)
-                let decoder = JSONDecoder()
-                let decoded = try decoder.decode(ShopData.self, from: data)
-
-                if !decoded.items.isEmpty {
-                    self.items = decoded.items
-                    self.lastUpdated = Date()
-                    self.isOffline = false
-                    self.isUsingCache = false
-                    self.errorMessage = nil
-                    self.networkError = nil
-
-                    // Save to disk with FileManager for offline mode
-                    saveToDiskCache(data: data)
-                    updateDiskCacheSize()
-
-                    self.isLoading = false
-                    return
-                }
+                let decoded = try JSONDecoder().decode(ShopData.self, from: data)
+                guard !decoded.items.isEmpty else { continue }
+                candidates.append((decoded, true, data))
+                break
             } catch {
-                lastCaughtError = error
+                networkError = error.localizedDescription
+                #if DEBUG
+                print("[shop] \(endpoint.absoluteString) failed: \(error)")
+                #endif
             }
         }
 
-        // Fallback: Disk Cache with FileManager (offline mode)
-        if let cachedData = loadFromDiskCache(), !cachedData.items.isEmpty {
-            self.items = cachedData.items
-            self.lastUpdated = Date()
-            self.isOffline = true
-            self.isUsingCache = true
-            self.isLoading = false
+        let remoteLoaded = candidates.contains { $0.isRemote }
+        #if DEBUG
+        for candidate in candidates {
+            print("[shop] candidate remote=\(candidate.isRemote) items=\(candidate.payload.items.count) date=\(candidate.payload.snapshotDate.map(String.init(describing:)) ?? "nil")")
+        }
+        #endif
+
+        let newest = candidates.max { lhs, rhs in
+            let left = lhs.payload.snapshotDate ?? .distantPast
+            let right = rhs.payload.snapshotDate ?? .distantPast
+            if left == right { return !lhs.isRemote && rhs.isRemote }
+            return left < right
+        }
+
+        guard let chosen = newest else {
+            items = normalizeItems(fallbackSeedItems())
+            lastUpdated = Date.distantPast
+            isOffline = true
+            isUsingCache = true
             return
         }
 
-        // Ultimate fallback: Hardcoded seed data
-        self.items = fallbackSeedItems()
-        self.lastUpdated = Date()
-        self.isOffline = true
-        self.isUsingCache = true
-        self.isLoading = false
+        items = normalizeItems(chosen.payload.items)
+        lastUpdated = chosen.payload.snapshotDate ?? Date()
+        isOffline = !remoteLoaded
+        isUsingCache = !chosen.isRemote
+        errorMessage = nil
+
+        if let raw = chosen.raw {
+            saveToDiskCache(data: raw)
+            updateDiskCacheSize()
+        }
+    }
+
+    private func normalizeItems(_ rawItems: [ShopItem]) -> [ShopItem] {
+        var seenIDs = Set<String>()
+        var normalized: [ShopItem] = []
+        for (index, item) in rawItems.enumerated() {
+            var uniqueID = item.id
+            if uniqueID.isEmpty || seenIDs.contains(uniqueID) {
+                let slug = item.name.lowercased()
+                    .replacingOccurrences(of: " ", with: "-")
+                    .replacingOccurrences(of: ":", with: "")
+                    .replacingOccurrences(of: "(", with: "")
+                    .replacingOccurrences(of: ")", with: "")
+                let typeSlug = item.type.lowercased().replacingOccurrences(of: " ", with: "-")
+                uniqueID = "\(item.id)-\(typeSlug)-\(slug)-\(index)"
+            }
+            seenIDs.insert(uniqueID)
+
+            if uniqueID == item.id {
+                normalized.append(item)
+            } else {
+                normalized.append(ShopItem(
+                    id: uniqueID,
+                    name: item.name,
+                    paint: item.paint,
+                    type: item.type,
+                    category: item.category,
+                    rarity: item.rarity,
+                    price: item.price,
+                    image: item.image,
+                    visual: item.visual,
+                    contents: item.contents,
+                    shop: item.shop,
+                    shopKind: item.shopKind,
+                    featured: item.featured,
+                    endDate: item.endDate
+                ))
+            }
+        }
+        return normalized
+    }
+
+    private func parsedRemoteDate(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        if let seconds = Double(value) { return Date(timeIntervalSince1970: seconds) }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
     }
 
     private func loadLocalShopData() -> ShopData? {
@@ -345,17 +421,6 @@ public final class ShopViewModel: ObservableObject {
             return decoded
         }
 
-        let devPaths = [
-            "/Users/batyass/projects/rl-companion/ios/RLCompanion/shop.json",
-            "/Users/batyass/projects/rl-companion/data/shop.json"
-        ]
-        for path in devPaths {
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-               let decoded = try? JSONDecoder().decode(ShopData.self, from: data),
-               !decoded.items.isEmpty {
-                return decoded
-            }
-        }
         return nil
     }
 
@@ -366,9 +431,15 @@ public final class ShopViewModel: ObservableObject {
         sessionConfig.timeoutIntervalForResource = 12.0
         let session = URLSession(configuration: sessionConfig)
 
-        var request = URLRequest(url: url)
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var queryItems = components?.queryItems ?? []
+        queryItems.append(URLQueryItem(name: "refresh", value: String(Int(Date().timeIntervalSince1970))))
+        components?.queryItems = queryItems
+        var request = URLRequest(url: components?.url ?? url)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
 
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
@@ -453,29 +524,38 @@ public final class ShopViewModel: ObservableObject {
             }
     }
 
+    private func fallbackRotationBoundary(from now: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Paris") ?? .current
+        var components = calendar.dateComponents([.year, .month, .day], from: now)
+        components.hour = 21
+        components.minute = 0
+        components.second = 0
+        var target = calendar.date(from: components) ?? now
+        if target <= now { target = calendar.date(byAdding: .day, value: 1, to: target) ?? target }
+        return target
+    }
+
+    private func nextRotationBoundary(from now: Date = Date()) -> Date {
+        let feedBoundary = items
+            .compactMap(\.endDate)
+            .filter { $0 > now }
+            .min()
+        return feedBoundary ?? fallbackRotationBoundary(from: now)
+    }
+
     private func updateRotationTime() {
-        let calendar = Calendar.current
         let now = Date()
+        let activeExpiries = items.compactMap(\.endDate)
+        let expiredBoundary = activeExpiries.filter { $0 <= now }.max()
+        let targetDate = nextRotationBoundary(from: now)
 
-        var targetComponents = calendar.dateComponents([.year, .month, .day], from: now)
-        targetComponents.hour = 21
-        targetComponents.minute = 0
-        targetComponents.second = 0
-
-        guard var targetDate = calendar.date(from: targetComponents) else { return }
-
-        if now >= targetDate {
-            targetDate = calendar.date(byAdding: .day, value: 1, to: targetDate) ?? targetDate
+        if let expiredBoundary, lastRotationBoundary != expiredBoundary {
+            lastRotationBoundary = expiredBoundary
+            Task { await fetchShop() }
         }
 
-        let timeInterval = targetDate.timeIntervalSince(now)
-
-        if timeInterval <= 0 {
-            timeUntilRotation = "00:00:00"
-            isRotationEndingSoon = true
-            return
-        }
-
+        let timeInterval = max(0, targetDate.timeIntervalSince(now))
         let hours = Int(timeInterval) / 3600
         let minutes = (Int(timeInterval) % 3600) / 60
         let seconds = Int(timeInterval) % 60

@@ -1,5 +1,7 @@
-// Live item shop data mirrored item-by-item from rlshop.gg (scraped 2026-08-16).
-// Timers are stored as offsets from page load so the rotation always looks live.
+// Offline demo seed for the shop grid. The real data comes from
+// app/public/shop.json (written by tools/fetch-shop/fetch-itemshop.py from
+// the itemshop.gg API). Timers are stored as offsets from page load so the
+// rotation always looks live when no data file is available.
 const NOW = Date.now();
 const HOUR = 3600_000;
 
@@ -1143,6 +1145,7 @@ export const demoItems = [
 
 export const SHOP_ORDER = [
   "featured",
+  "shop",
   "supersonic",
   "cybertruck",
   "beskar",
@@ -1155,6 +1158,7 @@ export const SHOP_ORDER = [
 
 export const SHOP_LABELS = {
   featured: "Featured Shop",
+  shop: "Shop",
   supersonic: "Supersonic Customs",
   cybertruck: "Cybertruck",
   beskar: "Star Wars: Beskar",
@@ -1163,6 +1167,18 @@ export const SHOP_LABELS = {
   mclaren: "McLaren x Daft Punk",
   bundles: "Bundles",
   rlcs: "RLCS",
+  "five-nights-at-freddy-s": "Five Nights at Freddy’s",
+  "nascar-mustang": "NASCAR Mustang",
+  "scooby-doo": "Scooby-Doo",
+  "the-nightmare-before-christmas": "The Nightmare Before Christmas",
+  "spider-man": "Spider-Man",
+  "honor-duel-rivalry": "Honor Duel Rivalry",
+  "volkswagen-golf-ii-gti": "Volkswagen Golf II GTI",
+  "mercedes-amg-g-63-one-piece": "Mercedes-AMG G 63 × One Piece",
+  "one-piece": "One Piece",
+  "lamborghini-temerario-gt3": "Lamborghini Temerario GT3",
+  "jordan": "Jordan",
+  "ratatouille": "Ratatouille",
 };
 
 export const NAV_GROUPS = [
@@ -1184,7 +1200,13 @@ export const MOBILE_TABS = [
 // derived from whatever shops the loaded items actually contain instead of a
 // hardcoded list. These are the fixed slots; every other slug lands in the
 // dynamically built Special Collabs group.
-const FIXED_SHOPS = new Set(["featured", "supersonic", "bundles", "rlcs"]);
+const FIXED_SHOPS = new Set(["featured", "shop", "supersonic", "bundles", "rlcs"]);
+const FIRST_PARTY_BUNDLE_SHOPS = new Set([
+  "electric-wave",
+  "rocket-league-world-championship",
+  "rocket-league-worlds-legacy",
+  "rocket-league-majors-legacy",
+]);
 
 const LABEL_OVERRIDES = {
   bmw: "BMW",
@@ -1202,14 +1224,18 @@ export function navGroupsFor(shops) {
   const present = new Set(shops);
   const fixed = (keys) => keys.filter((k) => present.has(k));
   const collabs = Array.from(present)
-    .filter((s) => !FIXED_SHOPS.has(s))
+    .filter((s) => !FIXED_SHOPS.has(s) && !FIRST_PARTY_BUNDLE_SHOPS.has(s))
     .sort((a, b) => shopLabel(a).localeCompare(shopLabel(b)));
   const groups = [];
-  const daily = fixed(["featured", "supersonic"]);
+  const daily = fixed(["featured", "shop", "supersonic"]);
   if (daily.length > 0) groups.push({ id: "daily", label: "Daily Shops", shops: daily });
   if (collabs.length > 0) groups.push({ id: "collabs", label: "Special Collabs", shops: collabs });
   const bundles = fixed(["bundles"]);
-  if (bundles.length > 0) groups.push({ id: "bundles", label: "Bundles", shops: bundles });
+  const firstPartyBundles = Array.from(present)
+    .filter((s) => FIRST_PARTY_BUNDLE_SHOPS.has(s))
+    .sort((a, b) => shopLabel(a).localeCompare(shopLabel(b)));
+  const bundleShops = [...bundles, ...firstPartyBundles];
+  if (bundleShops.length > 0) groups.push({ id: "bundles", label: "Bundles", shops: bundleShops });
   const rlcs = fixed(["rlcs"]);
   if (rlcs.length > 0) groups.push({ id: "rlcs", label: "RLCS", shops: rlcs });
   return groups;
@@ -1221,10 +1247,12 @@ export function mobileTabsFor(shops) {
   if (present.has("featured")) tabs.push({ shop: "featured", label: "Featured", glyph: "✦" });
   if (present.has("supersonic")) tabs.push({ shop: "supersonic", label: "Daily", glyph: "⚡" });
   const firstCollab = Array.from(present)
-    .filter((s) => !FIXED_SHOPS.has(s))
+    .filter((s) => !FIXED_SHOPS.has(s) && !FIRST_PARTY_BUNDLE_SHOPS.has(s))
     .sort((a, b) => shopLabel(a).localeCompare(shopLabel(b)))[0];
   if (firstCollab) tabs.push({ shop: firstCollab, label: "Collabs", glyph: "🏎" });
-  if (present.has("bundles")) tabs.push({ shop: "bundles", label: "Bundles", glyph: "📦" });
+  if (present.has("bundles") || Array.from(present).some((s) => FIRST_PARTY_BUNDLE_SHOPS.has(s))) {
+    tabs.push({ shop: present.has("bundles") ? "bundles" : "electric-wave", label: "Bundles", glyph: "📦" });
+  }
   if (present.has("rlcs")) tabs.push({ shop: "rlcs", label: "RLCS", glyph: "🏆" });
   return tabs;
 }

@@ -317,6 +317,10 @@ public struct BundleSubItem: Identifiable, Codable, Sendable, Hashable {
             shop: "bundle-item"
         )
     }
+
+    public var resolvedImageURL: URL? {
+        ShopItem.resolveArtworkURL(image)
+    }
 }
 
 // MARK: - Price
@@ -371,8 +375,14 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
     public let visual: String?
     public let contents: [BundleSubItem]
     public let shop: String?
+    public let shopKind: String?
     public let featured: Bool?
     public let endDate: Date?
+    /// What the bundle's contents cost when bought separately. Only set when
+    /// every content item is also sold on its own in this rotation.
+    public let separateTotal: Int?
+    /// `separateTotal - price`; only present alongside `separateTotal`.
+    public let savings: Int?
 
     public init(
         id: String,
@@ -386,8 +396,11 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
         visual: String? = nil,
         contents: [BundleSubItem] = [],
         shop: String? = nil,
+        shopKind: String? = nil,
         featured: Bool? = nil,
-        endDate: Date? = nil
+        endDate: Date? = nil,
+        separateTotal: Int? = nil,
+        savings: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -400,8 +413,11 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
         self.visual = visual
         self.contents = contents
         self.shop = shop
+        self.shopKind = shopKind
         self.featured = featured
         self.endDate = endDate
+        self.separateTotal = separateTotal
+        self.savings = savings
     }
 
     enum CodingKeys: String, CodingKey {
@@ -416,8 +432,33 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
         case visual
         case contents
         case shop
+        case shopKind
         case featured
         case endDate = "end_date"
+        case separateTotal
+        case savings
+    }
+
+    /// Where the app loads item artwork from. The web app publishes the same
+    /// files under shop-img/ on GitHub Pages, so neither the site nor the app
+    /// depends on rlshop.gg's hashed asset URLs at runtime.
+    public static var artworkBaseURL = "https://batyass.github.io/rl-companion/"
+
+    /// Resolve an item's `image` field to a fetchable URL.
+    ///
+    /// Handles absolute URLs (the pipeline leaves the CDN URL as a fallback
+    /// when a download fails) and the two relative forms it writes: the
+    /// published `shop-img/<file>` form and the raw pipeline path.
+    public static func resolveArtworkURL(_ image: String?) -> URL? {
+        guard let image, !image.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        if image.hasPrefix("http://") || image.hasPrefix("https://") {
+            return URL(string: image)
+        }
+        var path = image.hasPrefix("/") ? String(image.dropFirst()) : image
+        if path.hasPrefix("tools/fetch-shop/out/img/") {
+            path = "shop-img/" + (path as NSString).lastPathComponent
+        }
+        return URL(string: path, relativeTo: URL(string: artworkBaseURL))?.absoluteURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -442,6 +483,8 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
         self.image = try container.decodeIfPresent(String.self, forKey: .image)
         self.visual = try container.decodeIfPresent(String.self, forKey: .visual)
         self.shop = try container.decodeIfPresent(String.self, forKey: .shop)
+        self.shopKind = try container.decodeIfPresent(String.self, forKey: .shopKind)
+            ?? Self.defaultShopKind(shop: self.shop, category: self.category)
         self.featured = try container.decodeIfPresent(Bool.self, forKey: .featured)
 
         // Contents may be objects or strings in different JSON dumps
@@ -453,13 +496,22 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
             self.contents = []
         }
 
-        if let dateString = try? container.decodeIfPresent(String.self, forKey: .endDate) {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            self.endDate = formatter.date(from: dateString) ?? ISO8601DateFormatter().date(from: dateString)
+        if let timestamp = try? container.decode(Double.self, forKey: .endDate) {
+            self.endDate = Date(timeIntervalSince1970: timestamp)
+        } else if let dateString = try? container.decode(String.self, forKey: .endDate) {
+            if let timestamp = Double(dateString) {
+                self.endDate = Date(timeIntervalSince1970: timestamp)
+            } else {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                self.endDate = formatter.date(from: dateString) ?? ISO8601DateFormatter().date(from: dateString)
+            }
         } else {
             self.endDate = nil
         }
+
+        self.separateTotal = try container.decodeIfPresent(Int.self, forKey: .separateTotal)
+        self.savings = try container.decodeIfPresent(Int.self, forKey: .savings)
     }
 
     // MARK: - Computed Properties
@@ -468,6 +520,23 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
         if category?.lowercased() == "bundles" { return true }
         if shop?.lowercased() == "bundles" { return true }
         return !contents.isEmpty
+    }
+
+    private static let firstPartyBundleShops: Set<String> = [
+        "bundles",
+        "electric-wave",
+        "rocket-league-world-championship",
+        "rocket-league-worlds-legacy"
+    ]
+
+    private static func defaultShopKind(shop: String?, category: String?) -> String? {
+        let slug = shop?.lowercased() ?? category?.lowercased() ?? ""
+        switch slug {
+        case "featured": return "featured"
+        case "supersonic": return "customs"
+        case "rlcs": return "rlcs"
+        default: return firstPartyBundleShops.contains(slug) ? "bundle" : (slug.isEmpty ? nil : "collab")
+        }
     }
 
     public var displayTitle: String {
@@ -536,22 +605,7 @@ public struct ShopItem: Identifiable, Codable, Sendable, Hashable {
     }
 
     public var resolvedImageURL: URL? {
-        guard let image = image, !image.isEmpty else { return nil }
-        if image.hasPrefix("http://") || image.hasPrefix("https://") {
-            return URL(string: image)
-        }
-        
-        let cleaned = image.hasPrefix("/") ? String(image.dropFirst()) : image
-        let path: String
-        if cleaned.hasPrefix("data/") || cleaned.hasPrefix("img/") {
-            path = cleaned
-        } else if cleaned.hasPrefix("img-") {
-            path = "data/img/\(cleaned).png"
-        } else {
-            path = "data/img/\(cleaned)"
-        }
-        let baseURL = "https://batyass.github.io/rl-companion/"
-        return URL(string: baseURL + path)
+        ShopItem.resolveArtworkURL(image)
     }
 }
 
@@ -562,19 +616,37 @@ public struct ShopData: Codable, Sendable {
     public let count: Int?
     public let items: [ShopItem]
     public let lastUpdated: String?
+    public let generatedAt: Int?
 
     enum CodingKeys: String, CodingKey {
         case source
         case count
         case items
+        case generatedAt
         case lastUpdated = "last_updated"
     }
 
-    public init(source: String? = nil, count: Int? = nil, items: [ShopItem] = [], lastUpdated: String? = nil) {
+    public init(source: String? = nil, count: Int? = nil, items: [ShopItem] = [], lastUpdated: String? = nil, generatedAt: Int? = nil) {
         self.source = source
         self.count = count
         self.items = items
         self.lastUpdated = lastUpdated
+        self.generatedAt = generatedAt
+    }
+
+    /// When the rotation in this payload was captured, so a live payload, the
+    /// on-disk cache and the snapshot baked into the build can be compared.
+    public var snapshotDate: Date? {
+        if let iso = lastUpdated {
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: iso) { return date }
+            if let date = ISO8601DateFormatter().date(from: iso) { return date }
+        }
+        if let generatedAt {
+            return Date(timeIntervalSince1970: TimeInterval(generatedAt))
+        }
+        return nil
     }
 }
 

@@ -1,76 +1,37 @@
 # RL Companion
 
-**GitHub:** <https://github.com/batyass/rl-companion> · **Live site:** <https://batyass.github.io/rl-companion/>
+A viewer for the **Rocket League daily item shop**: what is for sale right now,
+for how long, and at what price — without launching the game.
 
-A fast, Apple-style **Rocket League daily item shop mirror**. See exactly what's in
-the shop today — items, prices, paints, rarities, bundles, and live countdown
-timers — without launching the game.
+- **Live site:** <https://batyass.github.io/rl-companion/>
 
-Built around a **liquid-glass** design language (React Bits `GlassSurface`,
-`Beams`, `FluidGlass`, `SpecularButton`, `Counter`) on top of React + Three.js,
-with real shop data fetched from Rocket League's own internal API.
+## What it does
 
----
+- Shows today's shop items with prices, paints, rarities and per-item timers.
+- Groups items into the shop sections of the current rotation (Featured Shop,
+  Shop, Supersonic Customs, Bundles, RLCS, and the active collabs).
+- Search, filter by type/paint/rarity, and save favorites in the browser.
+- Installs as a progressive web app (home-screen icon, offline shell).
+- There is also a native SwiftUI version in [`ios/`](ios/).
 
-## Features
+Shop data comes from the public API of [itemshop.gg](https://itemshop.gg).
+The app footer links back to it, as the API terms require.
 
-- **Live daily shop** — item rotation with per-item countdown timers
-  (`1d 5h 41m`, etc.), pulled from the real game data.
-- **Real item art** — game thumbnails resolved through a multi-source asset
-  pipeline (Psyonix CDN → community thumbnails → RL Garage).
-- **In-game rarity glow** — each card is tinted with its authentic rarity color
-  (Black Market, Exotic, Import, Limited, …).
-- **Bundles** — expandable bundle cards showing every included item, paint and
-  price.
-- **Collab shops** — Cybertruck, Star Wars: Beskar, Playing with Fire, Back to
-  the Future, McLaren x Daft Punk, RLCS and more (nav is derived from whatever
-  is actually in today's rotation).
-- **Search + filters** — filter by item type, paint, and rarity with the full
-  game vocabulary (nothing becomes unfilterable).
-- **Favorites** — save items locally and reopen them from a detail modal.
-- **Live activity ticker** — an animated "… just grabbed …" marquee.
-- **Animated counters** — items tracked / players notified / bot response.
-- **Liquid-glass UI** — a WebGL `Beams` background, `GlassSurface` panels and
-  pills, specular search/filter buttons, a **cursor-following fluid-glass lens**
-  (toggle top-right, or press `g`), and a **draggable glass chat bubble**.
-- **Responsive** — desktop sidebar + mobile bottom tab bar and top bar.
-
-## Tech stack
+## Stack
 
 | Layer | Tech |
 | --- | --- |
-| UI | React 18, Vite 5 |
-| 3D / WebGL | three.js, @react-three/fiber, @react-three/drei |
-| Glass effects | React Bits (`GlassSurface`, `Beams`, `FluidGlass`, `SpecularButton`, `Counter`) |
-| Primitives | Base UI (`@base-ui/react`, shadcn/base-nova) |
-| Motion | motion (Framer), GSAP |
-| Tests | Vitest + Testing Library |
+| Web UI | React 18, Vite 5, plain CSS |
+| 3D / effects | three.js, `@react-three/fiber`/`drei`, React Bits glass components |
+| Tests | Vitest + Testing Library, jsdom |
+| Server | `server.js`, a small Node HTTP server (no framework) |
+| Shop data | One Python script with the standard library only |
+| Optional native app | SwiftUI, Xcode project in `ios/` |
 
-## Project structure
+## Run it locally
 
-```
-.
-├── app/                     # React + Vite frontend
-│   ├── public/
-│   │   ├── rl-art/          # item artwork (webp)
-│   │   ├── assets/3d/       # fluid-glass lens GLB models
-│   │   ├── icons/, splash/  # PWA icons + iOS launch screens (generated)
-│   ├── scripts/             # generate-pwa-assets.mjs (PNG icons from icon.svg)
-│   ├── src/
-│   │   ├── App.jsx          # main app
-│   │   ├── data.js          # demo seed + shop/nav vocabulary
-│   │   ├── components/      # Sidebar, BottomBar, InstallApp, ui/ (Select, Switch, Sidebar)
-│   │   ├── hooks/           # useInstallPrompt, useNow, …
-│   │   └── reactbits/       # GlassSurface, Beams, FluidGlass, GlassLens, …
-│   └── vite.config.js
-├── tools/fetch-shop/        # Go + Python data pipeline (RL internal API → shop.json)
-├── data/                    # fallback demo data + item art index
-└── server.js                # tiny production server (serves app/dist + /api/shop)
-```
-
-## Getting started
-
-Prerequisites: **Node 18+**.
+You need **Node 22.12 or newer** (`server.js` loads an ES module with
+`require`) and npm. No API key and no `.env` file are needed.
 
 ```bash
 cd app
@@ -78,107 +39,156 @@ npm install
 npm run dev
 ```
 
-Open <http://127.0.0.1:5173/>. The dev server serves the app, `/api/shop`, and
-the repo-static assets from disk.
+Open <http://127.0.0.1:5173/>. The dev server serves the shop snapshot at
+`/api/shop` and refreshes it in the background when it gets old.
 
-> If `npm install` blocks the `esbuild` postinstall script, approve it:
-> `npm install-scripts approve esbuild && npm rebuild esbuild`.
+Production build and server:
+
+```bash
+cd app
+npm install
+npm run build
+cd ..
+node server.js          # http://127.0.0.1:4173
+```
+
+The app asks `/api/shop` first. If that fails (for example on static hosting)
+it reads the bundled `shop.json` snapshot.
+
+To fetch fresh data yourself:
+
+```bash
+python3 tools/fetch-shop/fetch-itemshop.py
+```
+
+## Environment variables
+
+No `.env` file is used, and no key is needed for normal use. Everything is
+optional:
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `PORT` | `server.js` | `4173` |
+| `ITEMSHOP_API_URL` | `tools/fetch-shop/fetch-itemshop.py` | `https://itemshop.gg/api/v1/shop/rocket-league` |
+| `LIVE_SHOP_URL` | `tools/fetch-shop/check-unchanged.py` | `https://batyass.github.io/rl-companion/shop.json` |
+
+The itemshop.gg API also offers history and item lookups with a free key
+(`Authorization: Bearer …`, made at <https://itemshop.gg/account#api>). This
+project does not use those endpoints, so it does not need a key.
 
 ## Tests
 
 ```bash
-cd app && npm test
+cd app
+npm test
 ```
 
-Runs the Vitest suite (36 tests: layout, shop switching, search, filters,
-favorites, modal, bottom bar, `/api/shop` fetch, and the install flow).
+Runs the Vitest suite: 36 tests in `app/src/test/` (app render, sidebar,
+bottom bar, install flow, parallax, data helpers).
 
-## PWA / installable app
+## Project structure
 
-The app is a **progressive web app**: on iPhone, tap **Share → Add to Home
-Screen** to get a full-screen, offline-capable app icon (free — no App Store
-needed). An in-app **Install app** button (hero pill on every viewport, plus a
-topbar icon on mobile and a sidebar footer button on desktop) triggers the
-native install prompt on Android/Chrome and shows step-by-step
-Add-to-Home-Screen guidance on iOS — it hides automatically once the app is
-installed. The offline service worker (Workbox, via
-`vite-plugin-pwa`) precaches the app shell, fonts, and 3D models, and
-runtime-caches the daily shop data (`/api/shop`, network-first) and item art —
-so the last-loaded shop keeps working with no connection.
-
-PNG icons and iOS splash screens are generated from `app/public/icon.svg` by
-`app/scripts/generate-pwa-assets.mjs` (run automatically before every build):
-
-```bash
-cd app && npm run pwa-assets   # regenerate icons/splash from icon.svg
+```
+.
+├── app/                        React + Vite web app
+│   ├── public/
+│   │   ├── shop.json           last-good shop snapshot (committed)
+│   │   ├── rl-art/             item art for the offline demo seed
+│   │   └── icons/, splash/     PWA icons and iOS launch screens
+│   ├── src/
+│   │   ├── App.jsx             main screen: shop, search, filters, modal
+│   │   ├── data.js             demo seed + shop vocabulary helpers
+│   │   ├── components/         Sidebar, BottomBar, InstallApp, ui/
+│   │   ├── hooks/              useInstallPrompt, useParallax
+│   │   ├── reactbits/          glass/3D visual components
+│   │   ├── styles.css
+│   │   └── test/               Vitest tests
+│   └── vite.config.js          /api/shop middleware + PWA service worker
+├── server.js                   small production server (/api/shop + static)
+├── tools/fetch-shop/           data fetcher and auto-refresh
+│   ├── fetch-itemshop.py       itemshop.gg API -> app/public/shop.json
+│   ├── check-unchanged.py      deploy workflow helper
+│   └── auto-refresh.mjs        refresh when the snapshot is stale
+├── tools/deploy-pages.sh       build + publish to the gh-pages branch
+├── .github/workflows/          "Daily shop deploy" workflow
+├── ios/                        native SwiftUI app (Xcode project)
+├── docs/                       screenshots and design notes
+└── index.html, app.js, styles.css   older static version of the site
 ```
 
-Deploys are installable too: `./tools/deploy-pages.sh` bakes the snapshot into
-the build, and the service worker precaches it for offline use.
+`index.html`, `app.js` and `styles.css` at the repo root are the first, plain
+JavaScript version. `server.js` serves them only when `app/dist/` does not
+exist. The maintained app is `app/`.
 
-## Build & run (local production)
+## How the shop data gets here
 
-```bash
-cd app && npm run build
-cd .. && node server.js        # http://127.0.0.1:4173
-```
+1. `tools/fetch-shop/fetch-itemshop.py` calls
+   `GET https://itemshop.gg/api/v1/shop/rocket-league` (no key, 30 requests a
+   minute) and maps the answer to the shape the app reads.
+2. It writes `app/public/shop.json`, the same file the app and the static
+   build serve. That file is committed, so a fresh clone shows today's shop
+   with no network and no fetch step.
+3. The write is atomic (temp file then rename). On a network error, a bad
+   answer, an empty shop, or an answer much smaller than the current file, the
+   script exits with code 1 and leaves the old file in place.
+4. `server.js` and the Vite dev server re-run the fetcher in the background
+   when the snapshot is older than 2 hours or the next rotation is due
+   (`tools/fetch-shop/auto-refresh.mjs`).
 
-`server.js` serves the built `app/dist` SPA **plus** a real `/api/shop` endpoint
-and the repo-root assets, and starts the daily auto-refresh.
+**Prices.** Most items have a number in `price` (Credits). Some listings have
+no number: a bundle sold item by item shows `"200–700 Credits each"`, a free
+item shows `"Free"`. For those the fetcher stores `price: null` and puts the
+store's text in `priceLabel`, which the app shows in place of the number.
 
-## Data pipeline
+**The fallback.** If the live fetch fails, the app keeps using the last
+committed `app/public/shop.json`. In the UI it first tries `/api/shop`, then
+the static `shop.json` in the built site, then the small demo seed in
+`app/src/data.js`.
 
-Live data comes from `tools/fetch-shop/`, which talks to Rocket League's own
-internal API (`Shops/GetStandardShops` / `GetShopCatalogue` via the
-`wss://ws.rlpp.psynet.gg` WebSocket, authenticated through Epic Online Services),
-merges it with community name/quality dumps, and resolves item art. See
-[`tools/fetch-shop/README.md`](tools/fetch-shop/README.md) for the full details.
+## GitHub Pages and the daily deploy
 
-One-time setup (needs a free Epic account login):
+The public site is a static snapshot served from the `gh-pages` branch. The
+workflow in `.github/workflows/deploy-shop-daily.yml` runs hourly, runs the
+fetcher, and republishes only when the rotation changed
+(`check-unchanged.py` compares the fresh file with the live site).
 
-```bash
-cd tools/fetch-shop
-go run .          # prints an Epic login URL + code; saves a refresh token
-./refresh.sh      # go run . → convert.py → resolve-art.py → out/shop.json
-```
+Earlier versions of the workflow used a different source (rlshop.gg) that
+started answering `HTTP 403 Forbidden`. It now uses the itemshop.gg API.
 
-**Automatic daily refresh** — both `server.js` and the Vite dev middleware load
-`tools/fetch-shop/auto-refresh.mjs`, which re-runs the pipeline whenever
-`out/shop.json` is older than 20h. So as long as a server is running, the site
-refreshes itself daily with **no cron and no manual steps**.
+## Native iOS app (optional)
 
-## GitHub Pages
+`ios/RLCompanion.xcodeproj` is a SwiftUI app with its own bundled
+`ios/RLCompanion/shop.json` and item art under `ios/RLCompanion/shop-img/`.
+Open it in Xcode and run it on a simulator. It is not part of the web build
+or of the test suite, and it does not use the web fetcher.
 
-The site is published to GitHub Pages from a **`gh-pages` branch** (the classic
-"deploy from a branch" method) — no Actions workflow or `workflow` token scope
-needed.
+## Credits and licence
 
-**Live URL:** <https://batyass.github.io/rl-companion/>
-
-To (re)publish:
-
-```bash
-./tools/deploy-pages.sh
-```
-
-This bakes the latest fetched shop data + item art into the build, builds `app/`
-at the `/rl-companion/` base, and force-pushes the result to the `gh-pages`
-branch. GitHub Pages rebuilds automatically from that branch.
-
-One-time setup (already done): in **Settings → Pages**, set **Build and
-deployment → Source → Deploy from a branch → `gh-pages` → `/ (root)`**.
-
-### Static-hosting caveat
-
-Pages is a **snapshot**, not the live API. `deploy-pages.sh` bakes the current
-`tools/fetch-shop/out/shop.json` into the site, so each deploy shows the shop as
-of deploy time — it does **not** auto-refresh daily. Re-run
-`./tools/deploy-pages.sh` to publish a new rotation. Per-day live updates happen
-on the dev server / `node server.js`, where `/api/shop` is served directly.
-
-## Disclaimer
-
-Not affiliated with Psyonix or Epic Games. Rocket League and its assets are the
-property of their respective owners. The data fetcher targets a
-reverse-engineered community API (github.com/dank/rlapi) and is intended for
-personal/educational use only.
+- **Web app, UI, iOS app, tests, server and fetcher** (everything under
+  `app/`, `ios/`, `server.js`, `tools/` and `.github/`) are Yassir's own work.
+- **Shop data:** comes from the public API of [itemshop.gg](https://itemshop.gg)
+  (docs: <https://itemshop.gg/developers>). itemshop.gg is a fan-made site,
+  not affiliated with Epic Games or Psyonix. Its API terms ask for a visible
+  "Data from itemshop.gg" link wherever the data is shown; the app footer has
+  it.
+- **Earlier approach (removed):** the first version of this project fetched
+  the shop by scraping [rlshop.gg](https://rlshop.gg), a demo site built on
+  [dank/rlapi](https://github.com/dank/rlapi) — a community
+  reverse-engineering of Rocket League's internal API. `dank/rlapi` is
+  published under the **MIT licence**. The rlshop.gg website itself has no
+  public licence I could find; its footer shows a Privacy Policy and Terms of
+  Service, and copyright in the game material belongs to Epic Games.
+- **What is left from that earlier approach:** no code was copied from
+  rlshop.gg or rlapi, and the old scraper and its scripts were deleted from
+  the tree when the data source changed (they remain in git history only).
+  Two things still in the repo came from that pipeline and are kept as
+  offline samples, not as live data: the demo seed in `app/src/data.js`
+  (shop entries mirrored from rlshop.gg in August 2026) with its artwork in
+  `app/public/rl-art/`, and the iOS app's own bundled snapshot
+  (`ios/RLCompanion/shop.json` and `ios/RLCompanion/shop-img/`). The web app's
+  live snapshot `app/public/shop.json` comes only from itemshop.gg.
+- **Item art** is artwork from the game. Rocket League and its assets are
+  the property of Psyonix / Epic Games. This project is not affiliated with
+  or endorsed by them.
+- **Third-party UI libraries** in `app/package.json` keep their own licences
+  (React, Vite, three.js and others, all open source).

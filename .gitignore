@@ -3,21 +3,39 @@ node_modules/
 
 # build output
 dist/
-
-# Pages bake (regenerate with tools/deploy-pages.sh)
-app/public/shop.json
-app/public/shop-img/
+app/dist/
+DerivedData/
+ios/build/
 
 # local app state / tooling
 .freebuff/
 .zcode/
 
-# fetch-shop pipeline (regenerate with tools/fetch-shop/refresh.sh)
-tools/fetch-shop/out/
-tools/fetch-shop/.rlshops-token
-tools/fetch-shop/.auto-refresh-state
+# fetch-shop local state (the fetch itself writes only app/public/shop.json,
+# which IS committed as the last-good snapshot)
 tools/fetch-shop/refresh.log
+tools/fetch-shop/.auto-refresh-state
 tools/fetch-shop/__pycache__/
+__pycache__/
+*.pyc
+
+# secrets — never commit
+.env
+.env.*
+*.pem
+*.p8
+*.key
+*token*.json
+
+# build artifacts / local exports
+*.ipa
+*.xcuserstate
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# local scratch scripts and experiments
+scripts/
+app/tt-jsdom-test.cjs
 
 # misc
 *.log
@@ -26,6 +44,3 @@ tools/fetch-shop/__pycache__/
 # iOS screenshots & backups
 ios/screenshots/
 ios/backup_working_v1/
-*.xcodeproj/project.xcworkspace/xcuserdata/
-*.xcodeproj/xcuserdata/
-DerivedData/

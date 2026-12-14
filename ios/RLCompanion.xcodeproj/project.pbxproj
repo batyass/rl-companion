@@ -14,6 +14,7 @@
 		BA7CF1831CA2424C848DFC8A /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = A44F339921864875879C9BAD /* Views.swift */; };
 		DDE7CD20F96543C9B4734F9A /* RLCompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47FB2E311949475ABC021F0F /* RLCompanionApp.swift */; };
 		E00A1B2C3D4E5F60718293A4 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00A1B2C3D4E5F60718293A5 /* DesignSystem.swift */; };
+		E00A1B2C3D4E5F60718293B1 /* shop-img in Resources */ = {isa = PBXBuildFile; fileRef = E00A1B2C3D4E5F60718293B2 /* shop-img */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -26,6 +27,7 @@
 		C2F766BE46974C8EBA625BF3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		CB1FF8B8BCC342BABA1EF780 /* RLCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RLCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E00A1B2C3D4E5F60718293A5 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
+		E00A1B2C3D4E5F60718293B2 /* shop-img */ = {isa = PBXFileReference; lastKnownFileType = folder; path = shop-img; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -57,6 +59,7 @@
 				A44F339921864875879C9BAD /* Views.swift */,
 				43C6A2BA21374CF4AB6CDBFF /* Assets.xcassets */,
 				B2C3D4E5F678901234567890 /* shop.json */,
+				E00A1B2C3D4E5F60718293B2 /* shop-img */,
 				C2F766BE46974C8EBA625BF3 /* Info.plist */,
 			);
 			path = RLCompanion;
@@ -130,6 +133,7 @@
 			files = (
 				0D6768CB12124C4CBC804C53 /* Assets.xcassets in Resources */,
 				A1B2C3D4E5F6789012345678 /* shop.json in Resources */,
+				E00A1B2C3D4E5F60718293B1 /* shop-img in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -164,7 +168,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RLCompanion/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -191,7 +195,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RLCompanion/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

@@ -1042,6 +1042,22 @@ button:active {
   flex-shrink: 0;
 }
 
+/* Some listings have no number, only the store's text ("Free",
+   "200–700 Credits each"), so the chip may shrink and wrap for those. */
+.item-price .price-label {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: right;
+}
+
+.item-price:has(.price-label) {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 60%;
+  white-space: normal;
+}
+
 /* Official Rocket League credits icon (same asset rlshop.gg serves) */
 .credit-icon {
   display: inline-block;
@@ -1087,6 +1103,20 @@ button:active {
 .bundle-title p {
   font-size: 13px;
   color: var(--text-2);
+}
+
+/* "separately 1,500 · save 400" — only for bundles whose contents are all
+   also sold individually in the current rotation. */
+.bundle-title .bundle-savings {
+  margin-top: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bundle-title .bundle-savings strong {
+  color: var(--green);
+  font-weight: 700;
 }
 
 .bundle-content {
@@ -1253,6 +1283,18 @@ button:active {
   font-size: 12px;
   display: flex;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.footer a {
+  color: var(--text-3);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.footer a:hover {
+  color: var(--text);
 }
 
 /* Responsive Grid Breakpoints */
@@ -2027,6 +2069,12 @@ button:active {
 .bundle-price .credit-icon {
   width: 18px;
   height: 18px;
+}
+
+.bundle-price .price-label {
+  font-size: 14px;
+  font-weight: 800;
+  white-space: normal;
 }
 
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Build the static app and publish it to GitHub Pages via the gh-pages branch.
 #
+# The shop snapshot lives in app/public/shop.json, so the normal Vite build
+# copies it (and every other file in app/public/) into the site.
+#
 # Uses the "deploy from a branch" Pages method, so it only needs normal
 # git-push permissions (no `workflow` token scope).
 #
@@ -12,38 +15,10 @@ REMOTE_URL="$(git config --get remote.origin.url || true)"
 GIT_NAME="$(git config user.name || true)"
 GIT_EMAIL="$(git config user.email || true)"
 
-echo "==> Baking today's shop data into the static build"
-mkdir -p app/public/shop-img
-python3 - <<'PY'
-import json, os, shutil, glob
-
-src = "tools/fetch-shop/out/shop.json"
-if not os.path.exists(src):
-    src = "data/shop.json"
-
-data = json.load(open(src))
-
-PREFIX = "tools/fetch-shop/out/img/"
-
-def rewrite(o):
-    if isinstance(o, dict):
-        for k, v in o.items():
-            if isinstance(v, str) and v.startswith(PREFIX):
-                o[k] = "shop-img/" + v[len(PREFIX):]
-            else:
-                rewrite(v)
-    elif isinstance(o, list):
-        for v in o:
-            rewrite(v)
-
-rewrite(data)
-json.dump(data, open("app/public/shop.json", "w"))
-
-for f in glob.glob("tools/fetch-shop/out/img/*"):
-    if os.path.isfile(f):
-        shutil.copy(f, "app/public/shop-img/")
-print("baked", len(data.get("items", [])), "items")
-PY
+if [ ! -s app/public/shop.json ]; then
+  echo "app/public/shop.json is missing or empty — run tools/fetch-shop/fetch-itemshop.py first" >&2
+  exit 1
+fi
 
 echo "==> Building"
 (cd app && npm run build -- --base=/rl-companion/)

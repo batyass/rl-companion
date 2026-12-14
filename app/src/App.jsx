@@ -294,6 +294,28 @@ function CreditIcon() {
   return <i className="credit-icon" aria-hidden="true" />;
 }
 
+// Some listings have no number: a bundle sold item by item shows
+// "200–700 Credits each", a free item shows "Free". The API sends that text as
+// price.label, which the fetcher stores as priceLabel.
+function PriceTag({ item }) {
+  const amount = Number(item?.price);
+  if (amount > 0) {
+    return (
+      <>
+        <CreditIcon />
+        {formatPrice(amount)}
+      </>
+    );
+  }
+  if (item?.priceLabel) return <span className="price-label">{item.priceLabel}</span>;
+  return (
+    <>
+      <CreditIcon />
+      {formatPrice(item?.price)}
+    </>
+  );
+}
+
 function fmtTime(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const d = Math.floor(s / 86400);
@@ -360,9 +382,8 @@ function HeroTimer({ items }) {
   );
 }
 
-// The rlshop.gg mirror sometimes assigns one product id to several distinct
-// items (e.g. a team's decal and goal explosion). Duplicate ids collide as
-// React keys and silently drop cards from the grid, so suffix any repeat
+// The shop API can list the same item in two sections. Duplicate ids collide
+// as React keys and silently drop cards from the grid, so suffix any repeat
 // (-2, -3, …) to keep every item addressable.
 function withUniqueIds(list) {
   const seen = new Set();
@@ -432,7 +453,7 @@ const ItemCard = React.memo(function ItemCard({ item, onOpen }) {
           <p className="item-type">{item.type}</p>
           <span className={`rarity-inline rarity-${rarityClass}`}><i aria-hidden="true" />{item.rarity}</span>
         </div>
-        <span className="item-price"><CreditIcon />{formatPrice(item.price)}</span>
+        <span className="item-price"><PriceTag item={item} /></span>
       </div>
     </article>
   );
@@ -474,10 +495,15 @@ function BundleSection({ bundle, expanded = false }) {
         <span className="bundle-title">
           <h2>{bundle.name || bundle.shop}</h2>
           <p>{contents.length} item{contents.length === 1 ? "" : "s"}</p>
+          {bundle.savings > 0 && (
+            <p className="bundle-savings">
+              separately {formatPrice(bundle.separateTotal)} · <strong>save {formatPrice(bundle.savings)}</strong>
+            </p>
+          )}
         </span>
         {bundle.endDate && <span className="bundle-time">{fmtTime(remaining)}</span>}
-        {bundle.price > 0 && (
-          <span className="bundle-price"><CreditIcon />{formatPrice(bundle.price)}</span>
+        {(bundle.price > 0 || bundle.priceLabel) && (
+          <span className="bundle-price"><PriceTag item={bundle} /></span>
         )}
         <span className="chevron" aria-hidden="true">{open ? "▴" : "▾"}</span>
       </button>
@@ -545,7 +571,7 @@ function ItemModal({ item, saved, onClose, onToggleFavorite }) {
 
           <div style={{ marginTop: "16px", padding: "12px 0", borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span style={{ color: "var(--text-2)", fontSize: "13px" }}>Price</span>
-            <span className="item-price" style={{ fontSize: "18px" }}><CreditIcon />{formatPrice(item.price)}</span>
+            <span className="item-price" style={{ fontSize: "18px" }}><PriceTag item={item} /></span>
           </div>
 
           <button
@@ -640,7 +666,7 @@ export default function App() {
   }, []);
 
   // Fetch shop items from the API if available. The data file refreshes in
-  // the background (rlshop.gg pipeline), so an open tab re-checks every few
+  // the background (itemshop.gg pipeline), so an open tab re-checks every few
   // minutes and hot-swaps the items when a newer file lands — no reload.
   const lastGeneratedRef = useRef(null);
   const loadLiveItems = useCallback(async () => {
@@ -1150,7 +1176,14 @@ export default function App() {
         </div>
 
         <footer className="footer">
-          <span>RL Companion — rocketleague.com shop mirror</span>
+          <span>RL Companion — Rocket League daily shop</span>
+          <a
+            href="https://itemshop.gg/rocket-league"
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            Data from itemshop.gg
+          </a>
           <span>© 2026</span>
         </footer>
       </main>

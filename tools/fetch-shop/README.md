@@ -1,109 +1,58 @@
-# fetch-shop — the real item shop fetcher
+# fetch-shop — the shop data fetcher
 
-This is how rlshop.gg gets its data: it talks to Rocket League's own internal
-API (`Shops/GetStandardShops` + `Shops/GetShopCatalogue v2` via the
-`wss://ws.rlpp.psynet.gg` WebSocket, authenticated through Epic Online
-Services). Bundle items carry an **`ImageURL`** (Psyonix CDN); individual
-items come back as product IDs with paint/quality attributes.
+All files here are standard-library Python (no pip install, no API key).
 
-There is no anonymous access — an Epic Games account is required (any free
-account works).
+| File | What it does |
+| --- | --- |
+| `fetch-itemshop.py` | Calls `GET https://itemshop.gg/api/v1/shop/rocket-league` and writes `app/public/shop.json` in the shape the app reads. |
+| `check-unchanged.py` | Compares the fresh `app/public/shop.json` with the live Pages site and sets `changed=true\|false` (workflow only). |
+| `auto-refresh.mjs` | Loaded by `server.js` and `app/vite.config.js`. Re-runs the fetcher in the background when the snapshot is older than 2 hours or the next rotation is due. |
 
-## Setup (one-time, needs a browser login)
-
-```bash
-cd tools/fetch-shop
-go run .
-```
-
-1. The tool prints an Epic login URL + code.
-2. Open it, log in with your Epic account, enter the code.
-3. It saves `out/catalogue.json` (the shop) and `out/catalog-full.json`
-   (products owned by the account, used for quality/paint hints).
-   The refresh token is stored in `.rlshops-token` (chmod 600) so later runs
-   are non-interactive. **Never commit `.rlshops-token`.**
-
-## Converting to display data
+## Run it
 
 ```bash
-./refresh.sh
+python3 tools/fetch-shop/fetch-itemshop.py
 ```
 
-This runs the whole pipeline: `go run .` (fetch) → `convert.py` (merge with
-community name/quality dumps) → `resolve-art.py` (resolve artwork).
+Output: `app/public/shop.json` (78 items on 2026-12-14). Exit code is 1 on any
+fetch or parse error, and the existing file is left untouched. The write is
+atomic (temp file + rename), and the script refuses to replace a file with a
+much smaller or older answer.
 
-`convert.py` merges the shop catalogue with `ref/products.json`,
-`ref/paints.json`, `ref/qualities.json`, `ref/slots.json` — community dumps
-(github.com/rocketleagueapi/items) that map product ids → names/quality/slot —
-and writes `out/shop.json`.
+## API notes
 
-## Asset pipeline (resolve-art.py)
+- Endpoint: `https://itemshop.gg/api/v1/shop/rocket-league` (docs:
+  <https://itemshop.gg/developers>). No key for today's shop. Limit: 30
+  requests a minute per address; on `429` the script waits for `Retry-After`.
+- The script sends a `User-Agent` that names this project, as the API asks.
+- `meta.attribution` ("Data from itemshop.gg", link to the Rocket League page
+  on itemshop.gg) is copied into the snapshot and shown in the app footer, as
+  the API terms require.
+- Fields that can be null are handled: `price.amount` null with `price.label`
+  text (for example "200–700 Credits each" or "Free") becomes `price: null` +
+  `priceLabel`; a section with `upcoming: true` is skipped; `contents` entries
+  become the bundle's `contents` list.
 
-`resolve-art.py` finds the best artwork for every item, in priority order:
-1. game CDN `ImageURL` (credit bundles) — already in the catalogue
-2. RocketLeague-Thumbnails repo
-   (github.com/CodeRedModding/RocketLeague-Thumbnails) — thumbnails rendered
-   from the game's own files, keyed by **product id** (this is what gives new
-   cars their in-game art as soon as the community renders them)
-3. RL Garage thumbnails (github.com/kaiserdj/rl-garage-assets), by name
-4. local overrides in `img-map.json`
+## Field mapping
 
-Resolved remote art is downloaded into `out/img/` so the site serves its own
-copies. The RocketLeague-Thumbnails and RL Garage indexes are cached in
-`ref/` after the first run.
+| itemshop.gg | app `shop.json` |
+| --- | --- |
+| section `title` | `shop` / `category` slug (`featured`, `shop`, `supersonic`, `bundles`, `rlcs`, or the slugified title for a collab) |
+| `item.itemKey` / `id` | `id` (`itemshop-<slug>-<key>`, de-duplicated) |
+| `name`, `type`, `paint.name` | same names |
+| `rarity.name` | `rarity` (`Unknown` when the API sends null) |
+| `price.amount` > 0 | `price` (number, Credits) |
+| `price.label` (amount null) | `priceLabel` |
+| `images.card` (or `render`) | `image` (remote URL on itemshop.gg's CDN) |
+| `availability.until` (or section `endsAt`) | `endDate` (unix seconds) |
+| `contents[]` (non-empty) | `bundle: true` + `contents[]` |
+
+The old rlshop.gg scraper (Go + Python) was removed when the data source
+changed; it remains in git history. See the repo README for credits.
 
 ## Serving
 
-The site server (`server.js` at the project root) exposes:
-
-- `GET /api/shop` — the converted shop (falls back to `data/shop.json` demo
-  seed when the fetch hasn't run)
-- static files for images and the app shell
-
-Start it with `node server.js` (port 4173 by default; `PORT=4173` is
-recommended if your environment sets a different `PORT`).
-
-## Refreshing
-
-Shop data rotates daily/48h. Re-run `go run . && python3 convert.py` (a cron
-job works — the saved token makes it non-interactive).
-
-### Automatic refresh
-
-`auto-refresh.mjs` (loaded by `server.js` and `app/vite.config.js`) re-runs
-`refresh.sh --no-login` in the background whenever `out/shop.json` is older
-than 20h, so the site updates itself daily without cron. See `.freebuff/run.md`.
-
-`--no-login` (`go run . --no-login` / `./refresh.sh --no-login`) makes the
-fetcher fail fast with a clear message instead of starting the interactive
-browser login — use it for cron/automation. To re-authenticate after the token
-expires, run `go run .` once in a terminal and complete the device-code login.
-
-## Current status / known gaps
-
-- Live: real shop items, prices, paints, rarities, and bundle art.
-- `convert.py` only keeps items currently on sale (StartDate/EndDate window),
-  so past rotations never resurface. Live items the community product dump
-  can't name yet are **kept** with a placeholder "Item {product_id}" name and
-  glyph rather than silently dropped — add a `PRODUCT_OVERRIDES` entry (and a
-  `NAME_PRODUCT_OVERRIDES` + `PRODUCT_ART_OVERRIDES` entry in `resolve-art.py`
-  if needed) to give them real names and art.
-- Bundles (`WHITE LIGHTNING`, etc.) and featured cars show game-CDN art.
-- BMW M3 (E30) and Corvette ZR1 have no community artwork (released too
-  recently for RocketLeague-Thumbnails / RL Garage). Their art comes from
-  explicit `PRODUCT_ART_OVERRIDES` in `resolve-art.py` (renders keyed by
-  product id on rlshop.gg's CDN), downloaded into `out/img/` on refresh.
-  The one exception is the "ZR1 Stripes" decal, which rlshop.gg serves as an
-  inline data-URI — it keeps a glyph placeholder.
-- Newer cars (BMW, Corvette) aren't in the community product dump, so their
-  names/slots/rarities come from `PRODUCT_OVERRIDES` in `convert.py`
-  (rarity Exotic, like the other licensed cars).
-- rlshop.gg serves item art from **its own private CDN** (the creator uploads
-  thumbnails extracted from the game manually). There is no public API for
-  item art; the asset pipeline above is the closest public equivalent.
-
-## Caveats
-
-- Not affiliated with Psyonix/Epic. The internal API is reverse-engineered by
-  the community (github.com/dank/rlapi); using it may violate Epic's ToS.
-  This is for personal/educational use.
+- Dev: `app/vite.config.js` serves `app/public/shop.json` at `/api/shop`.
+- Production: `server.js` does the same and serves `app/dist`.
+- Static build (GitHub Pages): the app reads `shop.json` from the built site
+  (`app/public/` is copied into `dist/` by Vite).

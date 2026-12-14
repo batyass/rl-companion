@@ -50,7 +50,7 @@ struct RLCompanionApp: App {
         let pathComponents = url.pathComponents
         if pathComponents.contains("item"), let itemId = pathComponents.last {
             if let matchedItem = viewModel.items.first(where: { $0.id == itemId }) {
-                print("Deep link to item: \(matchedItem.name)")
+                viewModel.selectedDetailItem = matchedItem
             }
         }
     }

@@ -2,123 +2,121 @@
 //  Views.swift
 //  RLCompanion
 //
-//  Authentic Rocket League Item Shop SwiftUI Views:
-//  - All Shop Sections in Native Bottom TabBar (Featured, Daily, Customs, Collabs, Bundles)
-//  - Wishlist & Settings as Top Navigation Toolbar Buttons (Liquid Glass Modals)
-//  - 100% Vertical 2-Column Grid on every page
-//  - Pure Liquid Glass (.ultraThinMaterial) surfaces with RL hexagon CR badges
+//  Premium native iPhone catalog experience.
 //
 
 import SwiftUI
 import UIKit
 
-// MARK: - In-Memory Image Cache (Instant 60fps scrolling)
+/// Item art ships in the app bundle under `shop-img/`, baked from the same
+/// rotation as the bundled `shop.json`. Reading it locally keeps tiles correct
+/// when the mirror is unreachable or is still serving an older snapshot, and
+/// saves a network round trip per tile.
+final class BundledArtwork {
+    static let shared = BundledArtwork()
+    private let cache = NSCache<NSString, UIImage>()
+    private init() { cache.countLimit = 400 }
+
+    func image(for path: String?) -> UIImage? {
+        guard let path, !path.isEmpty else { return nil }
+        let name = (path as NSString).lastPathComponent
+        if let cached = cache.object(forKey: name as NSString) { return cached }
+        let stem = (name as NSString).deletingPathExtension
+        guard let url = Bundle.main.url(forResource: stem, withExtension: "avif", subdirectory: "shop-img"),
+              let image = UIImage(contentsOfFile: url.path) else { return nil }
+        cache.setObject(image, forKey: name as NSString)
+        return image
+    }
+}
 
 final class RLImageCache {
     static let shared = RLImageCache()
-    private var cache = NSCache<NSString, UIImage>()
+    private let cache = NSCache<NSString, UIImage>()
+    private init() { cache.countLimit = 250 }
+    func image(forKey key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+    func setImage(_ image: UIImage, forKey key: String) { cache.setObject(image, forKey: key as NSString) }
+}
 
-    private init() {
-        cache.countLimit = 250
+// MARK: - Main shell
+
+public struct MainTabView: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: Int
+    @State private var isWishlistPresented: Bool
+    @State private var isSettingsPresented: Bool
+
+    public init() {
+        let initialTab = Int(ProcessInfo.processInfo.environment["RL_SELECTED_TAB"] ?? "") ?? UserDefaults.standard.integer(forKey: "rl_debug_selected_tab")
+        _selectedTab = State(initialValue: initialTab)
+        let initialWishlist = ProcessInfo.processInfo.environment["RL_SHOW_WISHLIST"] == "1"
+        _isWishlistPresented = State(initialValue: initialWishlist)
+        let initialSettings = ProcessInfo.processInfo.environment["RL_SHOW_SETTINGS"] == "1"
+        _isSettingsPresented = State(initialValue: initialSettings)
     }
 
-    func image(forKey key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    func setImage(_ image: UIImage, forKey key: String) {
-        cache.setObject(image, forKey: key as NSString)
+    public var body: some View {
+        TabView(selection: $selectedTab) {
+            CatalogNavigation(title: "Featured", prompt: "Search Featured", items: viewModel.featuredItems, mode: .featured, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented).tag(0).tabItem { Label("Featured", systemImage: "sparkles") }
+            CatalogNavigation(title: "Supersonic", prompt: "Search Supersonic", items: viewModel.dailyItems, mode: .daily, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented).tag(1).tabItem { Label("Supersonic", systemImage: "clock") }
+            CollabsNavigation(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented).tag(2).tabItem { Label("Collabs", systemImage: "person.2") }
+            BundlesNavigation(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented).tag(3).tabItem { Label("Bundles", systemImage: "square.stack") }
+            CatalogNavigation(title: "RLCS", prompt: "Search RLCS", items: viewModel.rlcsItems, mode: .rlcs, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented).tag(4).tabItem { Label("RLCS", systemImage: "trophy") }
+        }
+        .tint(RLColor.rlBlue)
+        .environmentObject(viewModel)
+        .withTheme(viewModel.currentTheme)
+        .sheet(isPresented: $isWishlistPresented) { WishlistFullPageView().environmentObject(viewModel).withTheme(viewModel.currentTheme) }
+        .sheet(isPresented: $isSettingsPresented) { SettingsFullPageView().environmentObject(viewModel).withTheme(viewModel.currentTheme) }
+        .sheet(item: $viewModel.selectedDetailItem) { item in ItemDetailSheet(item: item).environmentObject(viewModel).withTheme(viewModel.currentTheme) }
+        .fullScreenCover(item: $viewModel.selectedBundle) { bundle in BundleDetailFullView(bundle: bundle).environmentObject(viewModel).withTheme(viewModel.currentTheme) }
+        .task {
+            await viewModel.fetchShop()
+            if ProcessInfo.processInfo.environment["RL_SHOW_BUNDLE_DETAIL"] == "1" {
+                viewModel.selectedBundle = viewModel.bundleItems.first
+            } else if ProcessInfo.processInfo.environment["RL_SHOW_ITEM_DETAIL"] == "1" {
+                viewModel.selectedDetailItem = viewModel.featuredItems.first
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await viewModel.fetchShop() }
+        }
     }
 }
 
-// MARK: - Tab Content Wrappers (Required for TabContent conformance in complex files)
+private enum CatalogMode { case featured, daily, rlcs }
 
-struct FeaturedTabContent: View {
-    @EnvironmentObject var viewModel: ShopViewModel
+private struct CatalogNavigation: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    let title: String
+    let prompt: String
+    let items: [ShopItem]
+    let mode: CatalogMode
     @Binding var isWishlistPresented: Bool
     @Binding var isSettingsPresented: Bool
 
     var body: some View {
         NavigationStack {
-            ShopSectionGridView(
-                sectionTitle: "FEATURED SHOP",
-                subtitle: "48h exclusive spotlight",
-                badge: "48H",
-                badgeColor: RLColor.rarityColor(for: .blackMarket),
-                items: viewModel.featuredItems
-            )
-            .navigationTitle("Featured")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Featured...")
-            .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
+            CatalogView(title: title, subtitle: subtitle, items: items, mode: mode)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.large)
+                .searchable(text: $viewModel.searchQuery, prompt: prompt)
+                .toolbar { CatalogToolbar(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented, wishlistCount: viewModel.wishlistIDs.count) }
+        }
+    }
+
+    private var subtitle: String {
+        switch mode {
+        case .featured: return "A considered selection from today’s shop"
+        case .daily: return "Available until the next rotation at 21:00"
+        case .rlcs: return "Official team items and esports collections"
         }
     }
 }
 
-struct DailyTabContent: View {
-    @EnvironmentObject var viewModel: ShopViewModel
-    @Binding var isWishlistPresented: Bool
-    @Binding var isSettingsPresented: Bool
-
-    var body: some View {
-        NavigationStack {
-            ShopSectionGridView(
-                sectionTitle: "DAILY ITEMS",
-                subtitle: "24h rotation · Resets 21:00 UTC",
-                badge: "24H",
-                badgeColor: RLColor.rlOrange,
-                items: viewModel.dailyItems
-            )
-            .navigationTitle("Daily")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Daily...")
-            .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
-        }
-    }
-}
-
-struct CustomsTabContent: View {
-    @EnvironmentObject var viewModel: ShopViewModel
-    @Binding var isWishlistPresented: Bool
-    @Binding var isSettingsPresented: Bool
-
-    var body: some View {
-        NavigationStack {
-            ShopSectionGridView(
-                sectionTitle: "SUPERSONIC CUSTOMS",
-                subtitle: "Curated car presets & tuning kits",
-                badge: "CUSTOM",
-                badgeColor: RLColor.rlBlue,
-                items: viewModel.customItems
-            )
-            .navigationTitle("Customs")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Customs...")
-            .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
-        }
-    }
-}
-
-struct CollabsTabContent: View {
-    @EnvironmentObject var viewModel: ShopViewModel
+private struct CollabsNavigation: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
     @Binding var isWishlistPresented: Bool
     @Binding var isSettingsPresented: Bool
 
@@ -127,174 +125,14 @@ struct CollabsTabContent: View {
             CollabsView()
                 .navigationTitle("Collabs")
                 .navigationBarTitleDisplayMode(.large)
-                .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Collabs...")
-                .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-                .sheet(item: $viewModel.selectedDetailItem) { item in
-                    ItemDetailSheet(item: item)
-                        .presentationDetents([.fraction(0.80), .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationBackground(.clear)
-                }
+                .searchable(text: $viewModel.searchQuery, prompt: "Search collaborations")
+                .toolbar { CatalogToolbar(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented, wishlistCount: viewModel.wishlistIDs.count) }
         }
     }
 }
 
-// MARK: - Collabs Structured View
-
-public struct CollabGroup: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let bundles: [ShopItem]
-    public let singles: [ShopItem]
-
-    public init(id: String, title: String, bundles: [ShopItem], singles: [ShopItem]) {
-        self.id = id
-        self.title = title
-        self.bundles = bundles
-        self.singles = singles
-    }
-}
-
-public struct CollabGroupSectionView: View {
+private struct BundlesNavigation: View {
     @EnvironmentObject private var viewModel: ShopViewModel
-    public let group: CollabGroup
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(group.title.uppercased())
-                    .font(.system(size: 13, weight: .black))
-                    .foregroundStyle(RLColor.rlOrange)
-                    .tracking(0.5)
-
-                Spacer()
-
-                Text("\(group.bundles.count + group.singles.count) ITEMS")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(RLColor.labelSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(RLColor.rlOrange.opacity(0.12), in: Capsule())
-            }
-            .padding(.horizontal, 16)
-
-            if !group.bundles.isEmpty {
-                BundlesSectionView(
-                    bundles: group.bundles,
-                    onSelect: { bundle in
-                        viewModel.selectedBundle = bundle
-                        RLHaptics.lightImpact()
-                    }
-                )
-                .padding(.horizontal, 16)
-            }
-
-            if !group.singles.isEmpty {
-                if !group.bundles.isEmpty {
-                    Text("INDIVIDUAL ITEMS & ACCESSORIES")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(RLColor.labelTertiary)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
-                }
-
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(group.singles) { item in
-                        ItemCardView(
-                            item: item,
-                            isWishlisted: viewModel.isWishlisted(id: item.id),
-                            onCardTap: {
-                                viewModel.selectedDetailItem = item
-                                RLHaptics.lightImpact()
-                            },
-                            onWishlistTap: {
-                                viewModel.toggleWishlist(for: item.id)
-                            }
-                        )
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-        }
-    }
-}
-
-public struct CollabsView: View {
-    @EnvironmentObject private var viewModel: ShopViewModel
-    @State private var selectedCollabFilter: String = "all"
-
-    private var collabGroups: [CollabGroup] {
-        let items = viewModel.collabItems
-
-        let shopTitles: [String: String] = [
-            "cadillac-blackwing": "Cadillac CT5-V Blackwing",
-            "lamborghini-doja-cat": "Lamborghini + Doja Cat",
-            "jeep-wrangler-tomb-raider": "Jeep Wrangler · Tomb Raider",
-            "chrysler-pacifica": "Chrysler Pacifica",
-            "cybertruck": "Tesla Cybertruck",
-            "beskar": "Star Wars · Beskar",
-            "bttf": "Back to the Future",
-            "mclaren": "McLaren"
-        ]
-
-        var grouped: [String: [ShopItem]] = [:]
-        for it in items {
-            let s = it.shop?.lowercased() ?? "other"
-            grouped[s, default: []].append(it)
-        }
-
-        var result: [CollabGroup] = []
-        for (slug, shopItems) in grouped {
-            if selectedCollabFilter != "all" && slug != selectedCollabFilter {
-                continue
-            }
-            let bundles = shopItems.filter { $0.isBundle || $0.category?.lowercased() == "bundles" || !$0.contents.isEmpty }
-            let singles = shopItems.filter { !bundles.contains($0) }
-            let title = shopTitles[slug] ?? slug.replacingOccurrences(of: "-", with: " ").capitalized
-            result.append(CollabGroup(id: slug, title: title, bundles: bundles, singles: singles))
-        }
-        return result.sorted { $0.title < $1.title }
-    }
-
-    public var body: some View {
-        ZStack {
-            LiquidGlassBackgroundView()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Picker("Partner", selection: $selectedCollabFilter) {
-                        Text("All").tag("all")
-                        Text("Lambo").tag("lamborghini-doja-cat")
-                        Text("Cadillac").tag("cadillac-blackwing")
-                        Text("Jeep").tag("jeep-wrangler-tomb-raider")
-                        Text("Chrysler").tag("chrysler-pacifica")
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .onChange(of: selectedCollabFilter) { _ in
-                        RLHaptics.selection()
-                    }
-
-                    ForEach(collabGroups) { group in
-                        CollabGroupSectionView(group: group)
-                    }
-
-                    Spacer(minLength: 30)
-                }
-                .padding(.vertical, 8)
-            }
-        }
-    }
-}
-
-struct BundlesTabContentWrapper: View {
-    @EnvironmentObject var viewModel: ShopViewModel
     @Binding var isWishlistPresented: Bool
     @Binding var isSettingsPresented: Bool
 
@@ -303,1647 +141,837 @@ struct BundlesTabContentWrapper: View {
             BundlesTabContent()
                 .navigationTitle("Bundles")
                 .navigationBarTitleDisplayMode(.large)
-                .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Bundles...")
-                .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-                .sheet(item: $viewModel.selectedDetailItem) { item in
-                    ItemDetailSheet(item: item)
-                        .presentationDetents([.fraction(0.80), .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationBackground(.clear)
-                }
+                .searchable(text: $viewModel.searchQuery, prompt: "Search bundles")
+                .toolbar { CatalogToolbar(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented, wishlistCount: viewModel.wishlistIDs.count) }
         }
     }
 }
 
-struct RLCSTabContent: View {
-    @EnvironmentObject var viewModel: ShopViewModel
+private struct CatalogToolbar: ToolbarContent {
     @Binding var isWishlistPresented: Bool
     @Binding var isSettingsPresented: Bool
-
-    var body: some View {
-        NavigationStack {
-            ShopSectionGridView(
-                sectionTitle: "RLCS ESPORTS",
-                subtitle: "Official team decals & goal explosions",
-                badge: "RLCS",
-                badgeColor: RLColor.rlBlue,
-                items: viewModel.rlcsItems
-            )
-            .navigationTitle("RLCS")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $viewModel.searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search RLCS...")
-            .toolbar { SharedToolbarContent(viewModel: viewModel, isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented) }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
-        }
-    }
-}
-
-// MARK: - Shared Toolbar Content (Native iOS SF Symbols for Wishlist + Settings)
-
-struct SharedToolbarContent: ToolbarContent {
-    @ObservedObject var viewModel: ShopViewModel
-    @Binding var isWishlistPresented: Bool
-    @Binding var isSettingsPresented: Bool
-
-    @Environment(\.themeTokens) private var themeTokens
+    let wishlistCount: Int
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button {
-                isWishlistPresented = true
-                RLHaptics.selection()
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: viewModel.wishlistIDs.isEmpty ? "heart" : "heart.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(viewModel.wishlistIDs.isEmpty ? themeTokens.labelPrimary : Color.red)
-                        .frame(width: 32, height: 32)
-
-                    if !viewModel.wishlistIDs.isEmpty {
-                        Text("\(viewModel.wishlistIDs.count)")
-                            .font(.system(size: 9, weight: .black))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1.5)
-                            .background(Color.red)
-                            .clipShape(Capsule())
-                            .offset(x: 6, y: -4)
-                    }
-                }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { isWishlistPresented = true; RLHaptics.selection() } label: {
+                Image(systemName: wishlistCount > 0 ? "heart.fill" : "heart")
             }
-            .accessibilityLabel("Wishlist")
-        }
-
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                isSettingsPresented = true
-                RLHaptics.selection()
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(themeTokens.labelPrimary)
-                    .frame(width: 32, height: 32)
-            }
-            .accessibilityLabel("Settings")
+            .accessibilityLabel(wishlistCount > 0 ? "Wishlist, \(wishlistCount) items" : "Wishlist")
+            Button { isSettingsPresented = true; RLHaptics.selection() } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
         }
     }
 }
 
-// MARK: - Main Tab View (All Sections in Bottom Native Bar)
-
-public struct MainTabView: View {
-    @EnvironmentObject private var viewModel: ShopViewModel
-    @State private var isWishlistPresented: Bool = false
-    @State private var isSettingsPresented: Bool = true
-    @State private var selectedTab: Int = 0
-
-    public init() {}
-
-    public var body: some View {
-        TabView(selection: $selectedTab) {
-            FeaturedTabContent(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented)
-                .tag(0)
-                .tabItem { Label("Featured", systemImage: "flame.fill") }
-
-            DailyTabContent(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented)
-                .tag(1)
-                .tabItem { Label("Daily", systemImage: "clock.fill") }
-
-            CollabsTabContent(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented)
-                .tag(2)
-                .tabItem { Label("Collabs", systemImage: "car.2.fill") }
-
-            BundlesTabContentWrapper(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented)
-                .tag(3)
-                .tabItem { Label("Bundles", systemImage: "square.stack.3d.up.fill") }
-
-            RLCSTabContent(isWishlistPresented: $isWishlistPresented, isSettingsPresented: $isSettingsPresented)
-                .tag(4)
-                .tabItem { Label("RLCS", systemImage: "trophy.fill") }
-        }
-        .environmentObject(viewModel)
-        .withTheme(viewModel.currentTheme)
-        .fullScreenCover(isPresented: $isWishlistPresented) {
-            WishlistFullPageView()
-                .environmentObject(viewModel)
-                .withTheme(viewModel.currentTheme)
-        }
-        .fullScreenCover(isPresented: $isSettingsPresented) {
-            SettingsFullPageView()
-                .environmentObject(viewModel)
-                .withTheme(viewModel.currentTheme)
-        }
-        .fullScreenCover(item: $viewModel.selectedBundle) { bundle in
-            BundleDetailFullView(bundle: bundle)
-                .environmentObject(viewModel)
-                .withTheme(viewModel.currentTheme)
-        }
-        .task {
-            await viewModel.fetchShop()
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            viewModel.currentTheme = .dark
-        }
-    }
-}
-
-// MARK: - Shop Section Content View (No NavigationStack, plain content for each tab)
+// MARK: - Catalog
 
 public struct ShopSectionGridView: View {
     @EnvironmentObject private var viewModel: ShopViewModel
-
     public let sectionTitle: String
     public let subtitle: String
     public let badge: String
     public let badgeColor: Color
     public let items: [ShopItem]
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
-    public init(
-        sectionTitle: String,
-        subtitle: String,
-        badge: String,
-        badgeColor: Color,
-        items: [ShopItem]
-    ) {
-        self.sectionTitle = sectionTitle
-        self.subtitle = subtitle
-        self.badge = badge
-        self.badgeColor = badgeColor
-        self.items = items
-    }
-
-    public var body: some View {
-        ZStack {
-            LiquidGlassBackgroundView()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ShopHeaderBar(viewModel: viewModel)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
-
-                    SectionHeaderRow(
-                        title: sectionTitle,
-                        subtitle: subtitle,
-                        badge: badge,
-                        badgeColor: badgeColor
-                    )
-                    .padding(.horizontal, 16)
-
-                    if items.isEmpty {
-                        VStack(spacing: 12) {
-                            Spacer().frame(height: 60)
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 36, weight: .light))
-                                .foregroundStyle(RLColor.labelTertiary)
-                            Text("No items in this section")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(RLColor.labelSecondary)
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(items) { item in
-                                ItemCardView(
-                                    item: item,
-                                    isWishlisted: viewModel.isWishlisted(id: item.id),
-                                    onCardTap: {
-                                        viewModel.selectedDetailItem = item
-                                        RLHaptics.lightImpact()
-                                    },
-                                    onWishlistTap: {
-                                        viewModel.toggleWishlist(for: item.id)
-                                    }
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-
-                    Spacer(minLength: 30)
-                }
-                .padding(.vertical, 8)
-            }
-        }
-    }
+    public init(sectionTitle: String, subtitle: String, badge: String, badgeColor: Color, items: [ShopItem]) { self.sectionTitle = sectionTitle; self.subtitle = subtitle; self.badge = badge; self.badgeColor = badgeColor; self.items = items }
+    public var body: some View { CatalogView(title: sectionTitle, subtitle: subtitle, items: items, mode: .daily).environmentObject(viewModel) }
 }
 
-// MARK: - Bundles Tab Content (Plain content, no NavigationStack)
-
-public struct BundlesTabContent: View {
+private struct CatalogView: View {
     @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let title: String
+    let subtitle: String
+    let items: [ShopItem]
+    let mode: CatalogMode
+    @State private var selectedRarity: Rarity?
 
-    public init() {}
+    private var visibleItems: [ShopItem] {
+        let query = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return items.filter { item in
+            let matchesQuery = query.isEmpty || item.name.lowercased().contains(query) || item.type.lowercased().contains(query) || (item.paint?.lowercased().contains(query) ?? false)
+            return matchesQuery && (selectedRarity == nil || item.rarity == selectedRarity)
+        }
+    }
 
-    public var body: some View {
-        ZStack {
-            LiquidGlassBackgroundView()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ShopHeaderBar(viewModel: viewModel)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
-
-                    SectionHeaderRow(
-                        title: "FEATURED BUNDLES",
-                        subtitle: "Special limited-time bundles with all contents",
-                        badge: "BUNDLES",
-                        badgeColor: RLColor.rlOrange
-                    )
-                    .padding(.horizontal, 16)
-
-                    BundlesSectionView(
-                        bundles: viewModel.bundleItems,
-                        onSelect: { bundle in
-                            viewModel.selectedBundle = bundle
-                            RLHaptics.lightImpact()
-                        }
-                    )
-                    .padding(.horizontal, 16)
-
-                    Spacer(minLength: 30)
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                if mode == .featured {
+                    ForEach(Array(visibleItems.prefix(2)), id: \.id) { lead in
+                        FeaturedLeadView(item: lead)
+                    }
+                    if visibleItems.count > 2 {
+                        CatalogSectionLabel(title: "More from today")
+                        CatalogGrid(items: Array(visibleItems.dropFirst(2)))
+                    } else if visibleItems.isEmpty {
+                        EmptyCatalogView()
+                    }
+                } else {
+                    CatalogIntro(title: title, subtitle: subtitle, itemCount: visibleItems.count)
+                    CatalogGrid(items: visibleItems)
                 }
-                .padding(.vertical, 8)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
-    }
-}
-
-// MARK: - Section Header Row
-
-public struct SectionHeaderRow: View {
-    public let title: String
-    public let subtitle: String
-    public var badge: String? = nil
-    public var badgeColor: Color = RLColor.rlBlue
-
-    public var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14, weight: .black))
-                    .foregroundStyle(RLColor.labelBase)
-                    .tracking(0.6)
-
-                Text(subtitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(RLColor.labelSecondary)
-            }
-
-            Spacer()
-
-            if let badge = badge {
-                Text(badge)
-                    .font(.system(size: 10, weight: .black))
-                    .foregroundStyle(badgeColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(badgeColor.opacity(0.4), lineWidth: 1))
-            }
-        }
-    }
-}
-
-// MARK: - Shop Header Bar (RL Theme & Status)
-
-public struct ShopHeaderBar: View {
-    @ObservedObject public var viewModel: ShopViewModel
-
-    public var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(RLColor.rlBlue)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: RLColor.rlBlue.opacity(0.8), radius: 4)
-
-                Text("LIVE ITEM SHOP")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(RLColor.rlBlue)
-                    .tracking(0.5)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(RLColor.rlBlue.opacity(0.35), lineWidth: 1))
-
-            Spacer()
-
-            HStack(spacing: 5) {
-                Image(systemName: "timer")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(RLColor.rlOrange)
-
-                Text("RESETS 21:00 UTC")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(RLColor.rlOrange)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(RLColor.rlOrange.opacity(0.35), lineWidth: 1))
-        }
-    }
-}
-
-// MARK: - Item Card View (Vertical 2-Column Grid)
-
-public struct ItemCardView: View {
-    public let item: ShopItem
-    public let isWishlisted: Bool
-    public let onCardTap: () -> Void
-    public let onWishlistTap: () -> Void
-
-    public var body: some View {
-        Button(action: onCardTap) {
-            VStack(alignment: .leading, spacing: 0) {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        RadialGradient(
-                            colors: [
-                                RLColor.rarityColor(for: item.rarity).opacity(0.30),
-                                Color(hex: "13161C").opacity(0.75)
-                            ],
-                            center: .center,
-                            startRadius: 5,
-                            endRadius: 95
-                        )
-
-                        ItemImageView(item: item, maxDimension: 110)
-                            .padding(8)
-                            .shadow(color: RLColor.rarityColor(for: item.rarity).opacity(0.45), radius: 10)
-                    }
-                    .frame(height: 130)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    Button {
-                        onWishlistTap()
-                    } label: {
-                        Image(systemName: isWishlisted ? "heart.fill" : "heart")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(isWishlisted ? Color.red : Color.white.opacity(0.85))
-                            .padding(6)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(6)
-
-                    if let paint = item.paint {
-                        HStack {
-                            PaintChipView(paint: paint)
-                                .padding(6)
-                            Spacer()
+        .background(LiquidGlassBackgroundView().ignoresSafeArea())
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    Button("All rarities") { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { selectedRarity = nil } }
+                    ForEach(availableRarities) { rarity in
+                        Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { selectedRarity = rarity } } label: {
+                            Label(rarity.displayName, systemImage: selectedRarity == rarity ? "checkmark" : "")
                         }
                     }
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(RLColor.labelBase)
-                        .lineLimit(1)
-
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(RLColor.rarityColor(for: item.rarity))
-                            .frame(width: 5, height: 5)
-                        Text(item.type)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(RLColor.labelSecondary)
-                            .lineLimit(1)
-                    }
-
-                    HStack {
-                        Text(item.rarity.displayName.uppercased())
-                            .font(.system(size: 9, weight: .black))
-                            .foregroundStyle(RLColor.rarityColor(for: item.rarity))
-                        Spacer()
-                        CreditBadgeView(price: item.price, fontSize: 12, iconSize: 10)
-                    }
-                    .padding(.top, 2)
-                }
-                .padding(10)
-                .background(.ultraThinMaterial)
+                } label: { Image(systemName: selectedRarity == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill") }
+                .accessibilityLabel("Filter by rarity")
             }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                RLColor.rarityColor(for: item.rarity).opacity(0.65),
-                                Color.white.opacity(0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            )
-            .shadow(color: Color.black.opacity(0.35), radius: 6, y: 3)
+        }
+        .refreshable { await viewModel.refreshShop() }
+    }
+
+    private var availableRarities: [Rarity] { Rarity.allCases.filter { rarity in items.contains(where: { $0.rarity == rarity }) }.sorted { $0.sortOrder < $1.sortOrder } }
+}
+
+private struct CatalogIntro: View {
+    @Environment(\.themeTokens) private var tokens
+    let title: String
+    let subtitle: String
+    let itemCount: Int
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(subtitle).font(.subheadline).foregroundStyle(tokens.labelSecondary)
+            Text("\(itemCount) items").font(.caption).foregroundStyle(tokens.labelTertiary)
+        }
+        .padding(.top, 4)
+    }
+}
+
+private struct CatalogSectionLabel: View {
+    @Environment(\.themeTokens) private var tokens
+    let title: String
+    var body: some View { Text(title).font(.title3.weight(.semibold)).foregroundStyle(tokens.labelPrimary).padding(.top, 2) }
+}
+
+public struct InstagramLikeButton: View {
+    let isLiked: Bool
+    var size: CGFloat = 20
+    let action: () -> Void
+    @State private var isAnimating = false
+
+    public init(isLiked: Bool, size: CGFloat = 20, action: @escaping () -> Void) {
+        self.isLiked = isLiked
+        self.size = size
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.45, blendDuration: 0)) {
+                isAnimating = true
+            }
+            action()
+            RLHaptics.selection()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                isAnimating = false
+            }
+        } label: {
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .font(.system(size: size, weight: isLiked ? .bold : .medium))
+                .foregroundStyle(isLiked ? Color(hex: "FF2D55") : Color.white.opacity(0.92))
+                .shadow(color: Color.black.opacity(0.45), radius: 3, x: 0, y: 1.5)
+                .scaleEffect(isAnimating ? 1.35 : 1.0)
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
-// MARK: - Bundles Section View (Vertical with Content Preview)
+private struct FeaturedLeadView: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    let item: ShopItem
 
-public struct BundlesSectionView: View {
-    public let bundles: [ShopItem]
-    public let onSelect: (ShopItem) -> Void
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(bundles) { bundle in
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topTrailing) {
                 Button {
-                    onSelect(bundle)
+                    viewModel.selectedDetailItem = item
+                    RLHaptics.lightImpact()
                 } label: {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 14) {
-                            ItemImageView(item: bundle, maxDimension: 70)
-                                .frame(width: 70, height: 70)
-                                .background(Color.white.opacity(0.04))
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                    ZStack(alignment: .topLeading) {
+                        Color(hex: "000000")
+                        ItemImageView(item: item, maxDimension: 230)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(bundle.name)
-                                    .font(.system(size: 15, weight: .black))
-                                    .foregroundStyle(RLColor.labelBase)
-                                    .lineLimit(1)
-
-                                HStack(spacing: 5) {
-                                    Text("BUNDLE")
-                                        .font(.system(size: 9, weight: .black))
-                                        .foregroundStyle(RLColor.rlOrange)
-                                    Text("·")
-                                        .foregroundStyle(RLColor.labelTertiary)
-                                    Text("\(bundle.contents.count) items included")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(RLColor.labelSecondary)
-                                }
-
-                                CreditBadgeView(price: bundle.price, fontSize: 13, iconSize: 11)
-                                    .padding(.top, 2)
-                            }
-
-                            Spacer()
-
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(RLColor.labelTertiary)
+                        if let paint = item.paint {
+                            PaintChipView(paint: paint, onArtwork: true)
+                                .padding(.leading, 12)
+                                .padding(.top, 12)
                         }
+                    }
+                }
+                .buttonStyle(.plain)
 
-                        if !bundle.contents.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(bundle.contents) { subItem in
-                                        BundleContentChip(subItem: subItem)
-                                    }
-                                }
+                InstagramLikeButton(
+                    isLiked: viewModel.isWishlisted(id: item.id),
+                    size: 24
+                ) {
+                    viewModel.toggleWishlist(for: item.id)
+                }
+                .padding(10)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 270)
+            .clipped()
+
+            Button {
+                viewModel.selectedDetailItem = item
+                RLHaptics.lightImpact()
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("FEATURED")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(RLColor.rlBlue)
+                        .tracking(0.4)
+                    Text(item.displayTitle)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(tokens.labelPrimary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Text(item.type).font(.subheadline).foregroundStyle(tokens.labelSecondary)
+                        Spacer()
+                        CreditBadgeView(price: item.price, fontSize: 14, iconSize: 13)
+                    }
+                    .padding(.top, 5)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 15)
+                .background(tokens.surface)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(tokens.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(tokens.cardBorder, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct CatalogGrid: View {
+    let items: [ShopItem]
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    var body: some View {
+        if items.isEmpty { EmptyCatalogView() } else {
+            LazyVGrid(columns: columns, spacing: 12) { ForEach(items, id: \.id) { item in CatalogCard(item: item) } }
+        }
+    }
+}
+
+private struct CatalogCard: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    let item: ShopItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    viewModel.selectedDetailItem = item
+                    RLHaptics.lightImpact()
+                } label: {
+                    ZStack(alignment: .topLeading) {
+                        Color(hex: "000000")
+                        ItemImageView(item: item, maxDimension: 132)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+
+                        if let paint = item.paint {
+                            PaintChipView(paint: paint, onArtwork: true)
+                                .padding(.leading, 12)
+                                .padding(.top, 12)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                InstagramLikeButton(
+                    isLiked: viewModel.isWishlisted(id: item.id),
+                    size: 20
+                ) {
+                    viewModel.toggleWishlist(for: item.id)
+                }
+                .padding(6)
+            }
+            .frame(height: 154)
+
+            Button {
+                viewModel.selectedDetailItem = item
+                RLHaptics.lightImpact()
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(item.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tokens.labelPrimary)
+                            .lineLimit(1)
+                    }
+
+                    HStack(spacing: 5) {
+                        Text(item.type)
+                            .font(.caption)
+                            .foregroundStyle(tokens.labelSecondary)
+                            .lineLimit(1)
+                        Spacer()
+                        // Items inside a bundle carry no price of their own, so
+                        // a "0 credits" pill would just read as a bug.
+                        if item.price > 0 {
+                            CreditBadgeView(price: item.price, fontSize: 13, iconSize: 12)
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Circle().fill(RLColor.rarityColor(for: item.rarity)).frame(width: 6, height: 6)
+                        Text(item.rarity.displayName).font(.caption2).foregroundStyle(tokens.labelTertiary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(11)
+                .background(tokens.surfaceSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(tokens.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(tokens.cardBorder, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct EmptyCatalogView: View {
+    @Environment(\.themeTokens) private var tokens
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(.tertiary)
+            Text("No items found").font(.headline).foregroundStyle(tokens.labelPrimary)
+            Text("Try another search or filter.").font(.subheadline).foregroundStyle(tokens.labelSecondary)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 70)
+    }
+}
+
+// MARK: - Collabs
+
+private struct CollabsView: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    @State private var selectedPartner = "All"
+
+    private var visibleItems: [ShopItem] {
+        let filtered = viewModel.collabItems.filter { item in
+            let query = viewModel.searchQuery.lowercased()
+            return query.isEmpty || item.name.lowercased().contains(query) || item.type.lowercased().contains(query)
+        }
+        if selectedPartner == "All" { return filtered }
+        return filtered.filter { partnerName($0.shop ?? "Other") == selectedPartner }
+    }
+
+    private var availablePartners: [String] {
+        Array(Set(viewModel.collabItems.compactMap { partnerName($0.shop ?? "Other") })).sorted()
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if !availablePartners.isEmpty {
+                    // A segmented control gives each partner ~50pt on a phone
+                    // and truncates every label ("Hon…", "Jord…"), so the
+                    // partners live in a horizontally scrolling chip row.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            partnerChip("All")
+                            ForEach(availablePartners, id: \.self) { partnerChip($0) }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .padding(.top, 4)
+                }
+
+                if visibleItems.isEmpty {
+                    EmptyCatalogView()
+                } else {
+                    ForEach(visibleItems) { item in
+                        BundleListRow(bundle: item)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+        }
+        .background(LiquidGlassBackgroundView().ignoresSafeArea())
+        .refreshable { await viewModel.refreshShop() }
+    }
+
+    private func partnerChip(_ label: String) -> some View {
+        let isSelected = selectedPartner == label
+        return Button {
+            selectedPartner = label
+            RLHaptics.selection()
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(
+                    isSelected ? RLColor.rlBlue.opacity(0.20) : tokens.surface,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        isSelected ? RLColor.rlBlue.opacity(0.55) : tokens.cardBorder,
+                        lineWidth: 1
+                    )
+                )
+                .foregroundStyle(isSelected ? RLColor.rlBlue : tokens.labelSecondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private func partnerName(_ slug: String) -> String {
+        [
+            "cadillac-blackwing": "Cadillac",
+            "lamborghini-doja-cat": "Lamborghini × Doja Cat",
+            "jeep-wrangler-tomb-raider": "Jeep × Tomb Raider",
+            "chrysler-pacifica": "Chrysler",
+            "cybertruck": "Cybertruck",
+            "beskar": "Star Wars",
+            "bttf": "Back to the Future",
+            "mclaren": "McLaren × Daft Punk",
+            "five-nights-at-freddy-s": "Five Nights at Freddy’s",
+            "nascar-mustang": "NASCAR",
+            "scooby-doo": "Scooby-Doo",
+            "the-nightmare-before-christmas": "The Nightmare Before Christmas",
+            "spider-man": "Spider-Man",
+            "honor-duel-rivalry": "Honor Duel Rivalry",
+            "volkswagen-golf-ii-gti": "Volkswagen Golf II GTI",
+            "mercedes-amg-g-63-one-piece": "Mercedes-AMG G 63 × One Piece",
+            "one-piece": "One Piece",
+            "lamborghini-temerario-gt3": "Lamborghini Temerario GT3",
+            "jordan": "Jordan",
+            "ratatouille": "Ratatouille",
+            "rocket-league-world-championship": "Rocket League World Championship",
+            "rocket-league-worlds-legacy": "Rocket League Worlds Legacy"
+        ][slug.lowercased()] ?? slug.replacingOccurrences(of: "-", with: " ").capitalized
+    }
+}
+
+// MARK: - Bundles
+
+public struct BundlesTabContent: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    public init() {}
+    public var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("Limited collections with everything included").font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
+                if viewModel.bundleItems.isEmpty { EmptyCatalogView() }
+                ForEach(viewModel.bundleItems.filter { matches($0) }) { bundle in BundleListRow(bundle: bundle) }
+            }
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 28)
+        }
+        .background(LiquidGlassBackgroundView().ignoresSafeArea())
+        .refreshable { await viewModel.refreshShop() }
+    }
+
+    private func matches(_ item: ShopItem) -> Bool {
+        let query = viewModel.searchQuery.lowercased()
+        return query.isEmpty || item.displayTitle.lowercased().contains(query) || item.contents.contains { $0.name.lowercased().contains(query) }
+    }
+}
+
+private struct CatalogListRow: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    let item: ShopItem
+    var body: some View {
+        Button { viewModel.selectedDetailItem = item; RLHaptics.lightImpact() } label: {
+            HStack(spacing: 14) {
+                ItemImageView(item: item, maxDimension: 64).frame(width: 64, height: 64).background(Color(hex: "000000"), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    // A paint chip and the item type side by side don't always
+                    // fit ("Goal Explosion" + "Titanium White"); stack them
+                    // rather than truncating either label.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text(item.type).font(.caption).foregroundStyle(tokens.labelSecondary).lineLimit(1)
+                            if let paint = item.paint {
+                                PaintChipView(paint: paint)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.type).font(.caption).foregroundStyle(tokens.labelSecondary).lineLimit(1)
+                            if let paint = item.paint {
+                                PaintChipView(paint: paint)
                             }
                         }
                     }
-                    .padding(14)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                    )
+                    RarityBadgeView(rarity: item.rarity)
                 }
-                .buttonStyle(.plain)
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 5) { CreditBadgeView(price: item.price, fontSize: 13, iconSize: 12); Image(systemName: "chevron.right").font(.caption).foregroundStyle(tokens.labelTertiary) }
             }
+            .padding(12)
+            .background(tokens.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(tokens.cardBorder, lineWidth: 1)
+            )
         }
+        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Bundle Content Chip
-
-public struct BundleContentChip: View {
-    public let subItem: BundleSubItem
-
-    public init(subItem: BundleSubItem) {
-        self.subItem = subItem
-    }
-
-    public var body: some View {
-        HStack(spacing: 6) {
-            if let imageName = subItem.image, UIImage(named: imageName) != nil {
-                Image(imageName)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 22, height: 22)
-            } else if let img = subItem.image,
-                      let cleanName = cleanImageName(img),
-                      UIImage(named: cleanName) != nil {
-                Image(cleanName)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 22, height: 22)
-            } else {
-                Circle()
-                    .fill(subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange)
-                    .frame(width: 8, height: 8)
+private struct BundleListRow: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    let bundle: ShopItem
+    var body: some View {
+        Button { viewModel.selectedBundle = bundle; RLHaptics.lightImpact() } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    ItemImageView(item: bundle, maxDimension: 72)
+                        .frame(width: 72, height: 72)
+                        .background(Color(hex: "000000"))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(bundle.displayTitle).font(.headline).lineLimit(2)
+                        if !bundle.contents.isEmpty {
+                            Text("\(bundle.contents.count) items included").font(.subheadline).foregroundStyle(tokens.labelSecondary)
+                        }
+                        CreditBadgeView(price: bundle.price)
+                        if let separate = bundle.separateTotal, let savings = bundle.savings, savings > 0 {
+                            BundleSavingsLabel(separateTotal: separate, savings: savings)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(tokens.labelTertiary)
+                }
+                if !bundle.contents.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(bundle.contents) { subItem in
+                                BundleContentPreview(subItem: subItem)
+                            }
+                        }
+                    }
+                }
             }
+            .padding(14)
+            .background(tokens.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(tokens.cardBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
 
+private struct BundleContentPreview: View {
+    @Environment(\.themeTokens) private var tokens
+    let subItem: BundleSubItem
+    var body: some View {
+        HStack(spacing: 6) {
+            BundleSubItemImage(subItem: subItem)
             Text(subItem.name)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(RLColor.labelBase)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(tokens.labelPrimary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.06))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule().strokeBorder(
-                (subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange).opacity(0.35),
-                lineWidth: 0.8
-            )
-        )
-    }
-
-    private func cleanImageName(_ path: String?) -> String? {
-        guard let path = path else { return nil }
-        let filename = (path as NSString).lastPathComponent
-        return (filename as NSString).deletingPathExtension
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(tokens.surfaceSecondary, in: Capsule())
+        .overlay(Capsule().strokeBorder(tokens.cardBorder, lineWidth: 0.8))
     }
 }
 
-// MARK: - Item Image View
+private struct BundleSubItemImage: View {
+    let subItem: BundleSubItem
+    var body: some View {
+        if let image = resolveImage() {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 22, height: 22)
+        } else if let url = subItem.resolvedImageURL {
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    img.resizable().scaledToFit().frame(width: 22, height: 22)
+                } else {
+                    rarityDot
+                }
+            }
+        } else {
+            rarityDot
+        }
+    }
+
+    private var rarityDot: some View {
+        Circle()
+            .fill(subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? .secondary)
+            .frame(width: 8, height: 8)
+    }
+
+    private func resolveImage() -> UIImage? {
+        if let bundled = BundledArtwork.shared.image(for: subItem.image) {
+            return bundled
+        }
+        guard let path = subItem.image, !path.isEmpty else { return nil }
+        let base = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let firstPart = base.split(separator: ".").first.map(String.init) ?? base
+        let candidates = [
+            path,
+            base,
+            "img-\(base)",
+            "art-\(base)",
+            firstPart,
+            "img-\(firstPart)",
+            "art-\(firstPart)",
+            subItem.id
+        ]
+        return candidates.compactMap { UIImage(named: $0) }.first
+    }
+}
+
+// MARK: - Shared image presentation
 
 public struct ItemImageView: View {
     public let item: ShopItem
-    public var maxDimension: CGFloat? = nil
-
-    public init(item: ShopItem, maxDimension: CGFloat? = nil) {
-        self.item = item
-        self.maxDimension = maxDimension
-    }
+    public var maxDimension: CGFloat?
+    public init(item: ShopItem, maxDimension: CGFloat? = nil) { self.item = item; self.maxDimension = maxDimension }
 
     public var body: some View {
-        if let uiImg = resolveLocalImage() {
-            Image(uiImage: uiImg)
+        if let image = resolveLocalImage() {
+            Image(uiImage: image)
                 .resizable()
-                .aspectRatio(contentMode: .fit)
+                .scaledToFit()
                 .frame(maxWidth: maxDimension, maxHeight: maxDimension)
         } else if let url = item.resolvedImageURL {
             AsyncImage(url: url) { phase in
                 switch phase {
-                case .empty:
-                    ProgressView().tint(RLColor.rlBlue)
                 case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: maxDimension, maxHeight: maxDimension)
-                case .failure:
-                    placeholderGraphic
-                @unknown default:
-                    placeholderGraphic
+                    image.resizable().scaledToFit().frame(maxWidth: maxDimension, maxHeight: maxDimension)
+                case .empty:
+                    ProgressView()
+                default:
+                    placeholder
                 }
             }
         } else {
-            placeholderGraphic
+            placeholder
         }
     }
 
+    private var placeholder: some View {
+        Image(systemName: "photo").font(.title2).foregroundStyle(.tertiary)
+    }
     private func resolveLocalImage() -> UIImage? {
-        if let img = item.image, !img.isEmpty {
-            if let uiImg = UIImage(named: img) { return uiImg }
-            let base = (img as NSString).lastPathComponent
-            let clean = (base as NSString).deletingPathExtension
-            if let uiImg = UIImage(named: clean) { return uiImg }
-            if let uiImg = UIImage(named: "img-\(clean)") { return uiImg }
-            if let uiImg = UIImage(named: "art-\(clean)") { return uiImg }
-            let pid = clean.split(separator: ".").first.map(String.init) ?? clean
-            if let uiImg = UIImage(named: pid) { return uiImg }
-            if let uiImg = UIImage(named: "img-\(pid)") { return uiImg }
-            if let uiImg = UIImage(named: "art-\(pid)") { return uiImg }
+        if let bundled = BundledArtwork.shared.image(for: item.image) {
+            return bundled
         }
-        if let uiImg = UIImage(named: item.id) { return uiImg }
-        return nil
-    }
-
-    private var placeholderGraphic: some View {
-        ZStack {
-            Circle()
-                .fill(RLColor.rarityColor(for: item.rarity).opacity(0.2))
-                .frame(width: 48, height: 48)
-            Image(systemName: "sparkles")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(RLColor.rarityColor(for: item.rarity))
+        guard let path = item.image, !path.isEmpty else {
+            return UIImage(named: item.id)
         }
-    }
-
-    private func cleanImageName(_ path: String?) -> String? {
-        guard let path = path else { return nil }
-        let filename = (path as NSString).lastPathComponent
-        return (filename as NSString).deletingPathExtension
+        let base = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let firstPart = base.split(separator: ".").first.map(String.init) ?? base
+        let candidates = [
+            path,
+            base,
+            "img-\(base)",
+            "art-\(base)",
+            firstPart,
+            "img-\(firstPart)",
+            "art-\(firstPart)",
+            item.id
+        ]
+        return candidates.compactMap { UIImage(named: $0) }.first ?? UIImage(named: item.id)
     }
 }
 
-// MARK: - Wishlist Sheet Modal (Pure Liquid Glass)
-
-// MARK: - Wishlist Full Page View (Native NavigationStack + Back button)
+// MARK: - Wishlist
 
 public struct WishlistFullPageView: View {
     @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
     @Environment(\.dismiss) private var dismiss
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
     public init() {}
-
     public var body: some View {
         NavigationStack {
-            ZStack {
-                LiquidGlassBackgroundView(theme: viewModel.currentTheme)
-
-                if viewModel.wishlistedItems.isEmpty {
-                    VStack(spacing: 16) {
-                        Spacer()
-                        Image(systemName: "heart.slash")
-                            .font(.system(size: 54, weight: .light))
-                            .foregroundStyle(RLColor.labelTertiary)
-
-                        Text("Your Wishlist is Empty")
-                            .font(.system(size: 20, weight: .black))
-                            .foregroundStyle(RLColor.labelBase)
-
-                        Text("Tap the heart on any item or bundle sub-item in the shop to track price and rotation alerts.")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(RLColor.labelSecondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 36)
-
-                        Spacer()
-                    }
-                    .padding(24)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            // Total Credits Value Card
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("TOTAL CREDITS NEEDED")
-                                        .font(.system(size: 10, weight: .black))
-                                        .foregroundStyle(RLColor.labelSecondary)
-                                        .tracking(0.6)
-
-                                    Text("\(viewModel.wishlistedItems.count) items tracked")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(RLColor.labelTertiary)
-                                }
-
-                                Spacer()
-
-                                CreditBadgeView(price: viewModel.wishlistTotalCredits, fontSize: 16, iconSize: 13)
-                            }
-                            .padding(14)
-                            .background(.ultraThinMaterial)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-                            .padding(.horizontal, 16)
-                            .padding(.top, 8)
-
-                            // 2-Column Grid of Wishlisted Items
-                            LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach(viewModel.wishlistedItems) { item in
-                                    ItemCardView(
-                                        item: item,
-                                        isWishlisted: true,
-                                        onCardTap: {
-                                            viewModel.selectedDetailItem = item
-                                            RLHaptics.lightImpact()
-                                        },
-                                        onWishlistTap: {
-                                            viewModel.toggleWishlist(for: item.id)
-                                            RLHaptics.selection()
-                                        }
-                                    )
-                                }
-                            }
-                            .padding(.horizontal, 16)
-
-                            Spacer(minLength: 40)
-                        }
-                        .padding(.vertical, 8)
-                    }
+            Group {
+                if viewModel.wishlistedItems.isEmpty { EmptyWishlistView() }
+                else {
+                    ScrollView { LazyVStack(spacing: 12) { WishlistSummary(); ForEach(viewModel.wishlistedItems) { CatalogListRow(item: $0) } }.padding(16) }
                 }
             }
+            .background(LiquidGlassBackgroundView().ignoresSafeArea())
             .navigationTitle("Wishlist")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        RLHaptics.selection()
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 17, weight: .semibold))
-                            Text("Back")
-                                .font(.system(size: 17, weight: .regular))
-                        }
-                        .foregroundStyle(RLColor.rlBlue)
-                    }
-                }
-
-                if !viewModel.wishlistedItems.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Clear All") {
-                            RLHaptics.mediumImpact()
-                            for item in viewModel.wishlistedItems {
-                                viewModel.toggleWishlist(for: item.id)
-                            }
-                        }
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.red)
-                    }
-                }
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                if !viewModel.wishlistedItems.isEmpty { ToolbarItem(placement: .topBarTrailing) { Button("Clear", role: .destructive) { viewModel.clearWishlist() } } }
             }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
+            .sheet(item: $viewModel.selectedDetailItem) { ItemDetailSheet(item: $0).environmentObject(viewModel) }
         }
         .preferredColorScheme(viewModel.colorScheme)
     }
 }
 
-// MARK: - Settings Full Page View (Native Apple HIG Inset Grouped List + Segmented Theme Selector)
+private struct WishlistSummary: View {
+    @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) { Text("TRACKED ITEMS").font(.caption.weight(.semibold)).foregroundStyle(tokens.labelSecondary); Text("\(viewModel.wishlistedItems.count) items in your list").font(.subheadline).foregroundStyle(tokens.labelSecondary) }
+            Spacer(); CreditBadgeView(price: viewModel.wishlistTotalCredits, fontSize: 17, iconSize: 14)
+        }
+        .padding(16).background(tokens.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(tokens.cardBorder, lineWidth: 1))
+    }
+}
+
+private struct EmptyWishlistView: View {
+    var body: some View {
+        ContentUnavailableView("No Wishlist Items", systemImage: "heart", description: Text("Save items from the shop to keep track of them here."))
+    }
+}
+
+// MARK: - Settings
 
 public struct SettingsFullPageView: View {
     @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
     @Environment(\.dismiss) private var dismiss
-
-    @AppStorage("notif_rotation_alert") private var notifRotationAlert: Bool = true
-    @AppStorage("notif_wishlist_alert") private var notifWishlistAlert: Bool = true
-    @AppStorage("haptic_feedback_enabled") private var hapticsEnabled: Bool = true
-
+    @AppStorage("notif_rotation_alert") private var notifRotationAlert = true
+    @AppStorage("notif_wishlist_alert") private var notifWishlistAlert = true
+    @AppStorage("haptic_feedback_enabled") private var hapticsEnabled = true
     public init() {}
-
     public var body: some View {
         NavigationStack {
-            ZStack {
-                LiquidGlassBackgroundView(theme: viewModel.currentTheme)
-
-                List {
-
-                    // 1. APPEARANCE & THEME SECTION
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Picker("Appearance", selection: $viewModel.currentTheme) {
-                                ForEach(AppTheme.allCases) { theme in
-                                    Text(theme.displayName).tag(theme)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                    } header: {
-                        Text("APPEARANCE")
+            List {
+                Section("Appearance") {
+                    Picker("Theme", selection: $viewModel.currentTheme) {
+                        ForEach(AppTheme.allCases) { Text($0.displayName).tag($0) }
                     }
-                    .listRowBackground(viewModel.currentTheme.listRowBackground(colorScheme: nil))
-
-                    // 2. SHOP NOTIFICATIONS SECTION
-                    Section {
-                        Toggle(isOn: $notifRotationAlert) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "clock.badge.checkmark.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.orange)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.orange.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Daily Reset Alert")
-                                        .font(.system(size: 15, weight: .regular))
-                                    Text("Alert at 21:00 UTC")
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(RLColor.labelSecondary)
-                                }
-                            }
-                        }
-
-                        Toggle(isOn: $notifWishlistAlert) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "heart.badge.bolt.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.red)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.red.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Wishlist Alerts")
-                                        .font(.system(size: 15, weight: .regular))
-                                    Text("Notify when items enter rotation")
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(RLColor.labelSecondary)
-                                }
-                            }
-                        }
-
-                        Toggle(isOn: $hapticsEnabled) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "iphone.radiowaves.left.and.right")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(RLColor.rlBlue)
-                                    .frame(width: 28, height: 28)
-                                    .background(RLColor.rlBlueSoft)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                Text("Haptic Feedback")
-                                    .font(.system(size: 15, weight: .regular))
-                            }
-                        }
-                    } header: {
-                        Text("NOTIFICATIONS & ALERTS")
-                    }
-                    .listRowBackground(viewModel.currentTheme.listRowBackground(colorScheme: nil))
-
-                    // 3. SHOP CONFIGURATION SECTION
-                    Section {
-                        HStack {
-                            HStack(spacing: 12) {
-                                Image(systemName: "calendar.badge.clock")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(RLColor.rlOrange)
-                                    .frame(width: 28, height: 28)
-                                    .background(RLColor.rlOrangeSoft)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                Text("Daily Reset Schedule")
-                                    .font(.system(size: 15, weight: .regular))
-                            }
-                            Spacer()
-                            Text("21:00 UTC")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(RLColor.rlOrange)
-                        }
-
-                        HStack {
-                            HStack(spacing: 12) {
-                                Image(systemName: "network")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.green)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.green.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                Text("Data Feed")
-                                    .font(.system(size: 15, weight: .regular))
-                            }
-                            Spacer()
-                            Text("rlshop.gg API")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(RLColor.labelSecondary)
-                        }
-                    } header: {
-                        Text("SHOP CONFIGURATION")
-                    }
-                    .listRowBackground(viewModel.currentTheme.listRowBackground(colorScheme: nil))
-
-                    // 4. STORAGE & SYNC SECTION
-                    Section {
-                        HStack {
-                            HStack(spacing: 12) {
-                                Image(systemName: "internaldrive.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.gray)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.gray.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                                Text("Catalog Cache")
-                                    .font(.system(size: 15, weight: .regular))
-                            }
-                            Spacer()
-                            Text(viewModel.diskCacheSizeFormatted)
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(RLColor.labelSecondary)
-                        }
-
-                        Button {
-                            Task {
-                                await viewModel.refreshShop()
-                                RLHaptics.success()
-                            }
-                        } label: {
-                            HStack {
-                                Text("Force Refresh Shop Data")
-                                    .foregroundStyle(RLColor.rlBlue)
-                                Spacer()
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(RLColor.rlBlue)
-                            }
-                        }
-                    } header: {
-                        Text("STORAGE & CACHE")
-                    }
-                    .listRowBackground(viewModel.currentTheme.listRowBackground(colorScheme: nil))
-
-                    // 5. ABOUT SECTION
-                    Section {
-                        HStack {
-                            Text("Version")
-                            Spacer()
-                            Text("2.4.0 (Build 2026.09)")
-                                .foregroundStyle(RLColor.labelSecondary)
-                        }
-                        HStack {
-                            Text("Architecture")
-                            Spacer()
-                            Text("100% Native SwiftUI")
-                                .foregroundStyle(RLColor.labelSecondary)
-                        }
-                    } header: {
-                        Text("ABOUT")
-                    }
-                    .listRowBackground(viewModel.currentTheme.listRowBackground(colorScheme: nil))
+                    .pickerStyle(.segmented)
                 }
-                .scrollContentBackground(.hidden)
-                .listStyle(.insetGrouped)
+                .listRowBackground(tokens.surface)
+                Section("Notifications") {
+                    Toggle("Daily reset alert", isOn: $notifRotationAlert)
+                    Toggle("Wishlist alerts", isOn: $notifWishlistAlert)
+                    Toggle("Haptic feedback", isOn: $hapticsEnabled)
+                }
+                .listRowBackground(tokens.surface)
+                Section("Shop") {
+                    LabeledContent("Reset time", value: "21:00 (Paris / Rome)")
+                    LabeledContent("Data source", value: "rlshop.gg")
+                    LabeledContent("Status", value: viewModel.isOffline ? "Offline" : "Live")
+                }
+                .listRowBackground(tokens.surface)
+                Section("Storage") {
+                    LabeledContent("Catalog cache", value: viewModel.diskCacheSizeFormatted)
+                    Button("Clear catalog cache", role: .destructive) { viewModel.clearDiskCache() }
+                }
+                .listRowBackground(tokens.surface)
+                Section { Text("RL Companion").foregroundStyle(tokens.labelSecondary); Text("A quiet way to browse the Rocket League shop.").font(.footnote).foregroundStyle(tokens.labelTertiary) }
+                .listRowBackground(tokens.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(tokens.canvas.ignoresSafeArea())
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        RLHaptics.selection()
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 17, weight: .semibold))
-                            Text("Back")
-                                .font(.system(size: 17, weight: .regular))
-                        }
-                        .foregroundStyle(RLColor.rlBlue)
-                    }
-                }
-            }
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } } }
         }
         .preferredColorScheme(viewModel.colorScheme)
     }
 }
 
-// MARK: - Bundle Sub Item Detail Card
-
-public struct BundleSubItemDetailCard: View {
-    public let subItem: BundleSubItem
-
-    public init(subItem: BundleSubItem) {
-        self.subItem = subItem
-    }
-
-    public var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill((subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange).opacity(0.15))
-                    .frame(width: 48, height: 48)
-
-                if let img = subItem.image, let uiImg = resolveSubImage(img) {
-                    Image(uiImage: uiImg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 42, height: 42)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange)
-                }
-            }
-            .frame(width: 50, height: 50)
-            .background(Color.white.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(subItem.name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(RLColor.labelBase)
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    if let type = subItem.type {
-                        Text(type.uppercased())
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(RLColor.labelSecondary)
-                    }
-
-                    if let rarity = subItem.rarity {
-                        Text("•")
-                            .font(.system(size: 9))
-                            .foregroundStyle(RLColor.labelTertiary)
-                        Text(rarity.displayName)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(RLColor.rarityColor(for: rarity))
-                    }
-                }
-
-                if let paint = subItem.paint, !paint.isEmpty && paint.lowercased() != "none" {
-                    PaintChipView(paint: paint)
-                        .padding(.top, 1)
-                }
-            }
-
-            Spacer()
-        }
-        .padding(10)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    (subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? Color.white.opacity(0.1)).opacity(0.3),
-                    lineWidth: 0.8
-                )
-        )
-    }
-
-    private func resolveSubImage(_ path: String) -> UIImage? {
-        if let cached = RLImageCache.shared.image(forKey: path) {
-            return cached
-        }
-        var resolved: UIImage? = nil
-        if let uiImg = UIImage(named: path) { resolved = uiImg }
-        else {
-            let base = (path as NSString).lastPathComponent
-            let clean = (base as NSString).deletingPathExtension
-            if let uiImg = UIImage(named: clean) { resolved = uiImg }
-            else if let uiImg = UIImage(named: "img-\(clean)") { resolved = uiImg }
-            else if let uiImg = UIImage(named: "art-\(clean)") { resolved = uiImg }
-            else {
-                let pid = clean.split(separator: ".").first.map(String.init) ?? clean
-                if let uiImg = UIImage(named: pid) { resolved = uiImg }
-                else if let uiImg = UIImage(named: "img-\(pid)") { resolved = uiImg }
-                else if let uiImg = UIImage(named: "art-\(pid)") { resolved = uiImg }
-            }
-        }
-        if let resolved = resolved {
-            RLImageCache.shared.setImage(resolved, forKey: path)
-        }
-        return resolved
-    }
-}
-
-// MARK: - Bundle Sub-Item Rich Grid Card (Clickable + Wishlistable + Big Art)
-
-public struct BundleSubItemGridCard: View {
-    public let subItem: BundleSubItem
-    public let isWishlisted: Bool
-    public let onCardTap: () -> Void
-    public let onWishlistTap: () -> Void
-
-    public var body: some View {
-        Button(action: onCardTap) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Top Art Container with dynamic rarity glow + Wishlist Heart
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        RadialGradient(
-                            colors: [
-                                (subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange).opacity(0.32),
-                                Color(hex: "13161C").opacity(0.85)
-                            ],
-                            center: .center,
-                            startRadius: 5,
-                            endRadius: 90
-                        )
-
-                        if let img = subItem.image, let uiImg = resolveSubImage(img) {
-                            Image(uiImage: uiImg)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(height: 100)
-                                .padding(8)
-                                .shadow(color: (subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange).opacity(0.4), radius: 8)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 32, weight: .bold))
-                                .foregroundStyle(subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange)
-                                .frame(height: 100)
-                        }
-                    }
-                    .frame(height: 125)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    // Heart Wishlist Button
-                    Button {
-                        onWishlistTap()
-                    } label: {
-                        Image(systemName: isWishlisted ? "heart.fill" : "heart")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(isWishlisted ? Color.red : Color.white.opacity(0.85))
-                            .padding(7)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(8)
-
-                    // Paint Swatch Badge
-                    if let paint = subItem.paint, !paint.isEmpty && paint.lowercased() != "none" {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                PaintChipView(paint: paint)
-                                    .padding(8)
-                                Spacer()
-                            }
-                        }
-                    }
-                }
-
-                // Sub-Item Metadata Row
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(subItem.name)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(RLColor.labelBase)
-                        .lineLimit(1)
-
-                    if let type = subItem.type {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? RLColor.rlOrange)
-                                .frame(width: 5, height: 5)
-                            Text(type.uppercased())
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(RLColor.labelSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    if let rarity = subItem.rarity {
-                        HStack {
-                            Text(rarity.displayName.uppercased())
-                                .font(.system(size: 9, weight: .black))
-                                .foregroundStyle(RLColor.rarityColor(for: rarity))
-                            Spacer()
-                            Text("INCLUDED")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(RLColor.rlOrange)
-                        }
-                        .padding(.top, 2)
-                    }
-                }
-                .padding(10)
-                .background(.ultraThinMaterial)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                (subItem.rarity.map { RLColor.rarityColor(for: $0) } ?? Color.white.opacity(0.15)).opacity(0.6),
-                                Color.white.opacity(0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            )
-            .shadow(color: Color.black.opacity(0.4), radius: 6, y: 3)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func resolveSubImage(_ path: String) -> UIImage? {
-        if let cached = RLImageCache.shared.image(forKey: path) {
-            return cached
-        }
-        var resolved: UIImage? = nil
-        if let uiImg = UIImage(named: path) { resolved = uiImg }
-        else {
-            let base = (path as NSString).lastPathComponent
-            let clean = (base as NSString).deletingPathExtension
-            if let uiImg = UIImage(named: clean) { resolved = uiImg }
-            else if let uiImg = UIImage(named: "img-\(clean)") { resolved = uiImg }
-            else if let uiImg = UIImage(named: "art-\(clean)") { resolved = uiImg }
-            else {
-                let pid = clean.split(separator: ".").first.map(String.init) ?? clean
-                if let uiImg = UIImage(named: pid) { resolved = uiImg }
-                else if let uiImg = UIImage(named: "img-\(pid)") { resolved = uiImg }
-                else if let uiImg = UIImage(named: "art-\(pid)") { resolved = uiImg }
-            }
-        }
-        if let resolved = resolved {
-            RLImageCache.shared.setImage(resolved, forKey: path)
-        }
-        return resolved
-    }
-}
-
-// MARK: - Bundle Full Page Detail View (Replaces small popup with full page + return button)
+// MARK: - Detail presentations
 
 public struct BundleDetailFullView: View {
-    public let bundle: ShopItem
     @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
     @Environment(\.dismiss) private var dismiss
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
-    public init(bundle: ShopItem) {
-        self.bundle = bundle
-    }
-
+    public let bundle: ShopItem
+    public init(bundle: ShopItem) { self.bundle = bundle }
     public var body: some View {
         NavigationStack {
-            ZStack {
-                LiquidGlassBackgroundView()
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        // Hero Bundle Art Banner
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .fill(Color.white.opacity(0.04))
-
-                            RadialGradient(
-                                colors: [
-                                    RLColor.rlOrange.opacity(0.20),
-                                    Color.clear
-                                ],
-                                center: .center,
-                                startRadius: 20,
-                                endRadius: 160
-                            )
-
-                            ItemImageView(item: bundle, maxDimension: 220)
-                                .padding(16)
-                        }
-                        .frame(height: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-
-                        // Bundle Title & Price
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(bundle.name)
-                                .font(.system(size: 26, weight: .black))
-                                .foregroundStyle(RLColor.labelBase)
-
-                            HStack {
-                                CreditBadgeView(price: bundle.price, fontSize: 18, iconSize: 14)
-
-                                Spacer()
-
-                                Text("\(bundle.contents.count) Included Items")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(RLColor.labelSecondary)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-
-                        Divider()
-                            .background(Color.white.opacity(0.1))
-                            .padding(.horizontal, 16)
-
-                        // Included Items Section Header
-                        HStack {
-                            Text("ALL ITEMS INCLUDED")
-                                .font(.system(size: 12, weight: .black))
-                                .foregroundStyle(RLColor.labelBase)
-                                .tracking(0.6)
-
-                            Spacer()
-
-                            Text("INDIVIDUAL VALUE: \(calculateTotalValue()) CR")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(RLColor.labelTertiary)
-                        }
-                        .padding(.horizontal, 16)
-
-                        // Full 2-Column Grid of Large Clickable & Wishlistable Items
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(bundle.contents) { subItem in
-                                BundleSubItemGridCard(
-                                    subItem: subItem,
-                                    isWishlisted: viewModel.isWishlisted(id: subItem.effectiveID),
-                                    onCardTap: {
-                                        viewModel.selectedDetailItem = subItem.asShopItem
-                                        RLHaptics.lightImpact()
-                                    },
-                                    onWishlistTap: {
-                                        viewModel.toggleWishlist(for: subItem.effectiveID)
-                                        RLHaptics.selection()
-                                    }
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 16)
-
-                        // Wishlist / Action Button
-                        VStack(spacing: 12) {
-                            Button {
-                                viewModel.toggleWishlist(for: bundle.id)
-                                RLHaptics.mediumImpact()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: viewModel.isWishlisted(id: bundle.id) ? "heart.slash.fill" : "heart.fill")
-                                        .font(.system(size: 15, weight: .bold))
-
-                                    Text(viewModel.isWishlisted(id: bundle.id) ? "Remove Bundle from Wishlist" : "Add Bundle to Wishlist")
-                                        .font(.system(size: 15, weight: .bold))
-                                }
-                                .foregroundStyle(Color.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 52)
-                                .background(
-                                    LinearGradient(
-                                        colors: viewModel.isWishlisted(id: bundle.id) ?
-                                        [Color.red.opacity(0.85), Color.red.opacity(0.65)] :
-                                        [RLColor.rlOrange, RLColor.rlOrange.opacity(0.8)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .shadow(color: RLColor.rlOrange.opacity(0.35), radius: 10, y: 4)
-                            }
-                            .buttonStyle(SpringCardButtonStyle())
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 32)
+            ScrollView { VStack(alignment: .leading, spacing: 20) {
+                ItemImageView(item: bundle, maxDimension: 250).frame(maxWidth: .infinity).frame(height: 220).background(Color(hex: "000000"), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(bundle.displayTitle).font(.title2.weight(.semibold))
+                    Text("Bundle · \(bundle.contents.count) items").foregroundStyle(tokens.labelSecondary)
+                    CreditBadgeView(price: bundle.price, fontSize: 18, iconSize: 14)
+                    if let separate = bundle.separateTotal, let savings = bundle.savings, savings > 0 {
+                        BundleSavingsLabel(separateTotal: separate, savings: savings, fontSize: 14)
                     }
-                    .padding(.vertical, 8)
                 }
-            }
+                Text("Included items (\(bundle.contents.count))").font(.title3.weight(.semibold)).padding(.top, 8)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    ForEach(bundle.contents) { subItem in
+                        CatalogCard(item: subItem.asShopItem)
+                    }
+                }
+                Button(viewModel.isWishlisted(id: bundle.id) ? "Remove from Wishlist" : "Save to Wishlist") { viewModel.toggleWishlist(for: bundle.id) }.buttonStyle(.borderedProminent).tint(RLColor.rlBlue)
+            }.padding(20) }
+            .background(LiquidGlassBackgroundView().ignoresSafeArea())
             .navigationTitle("Bundle")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        RLHaptics.selection()
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 17, weight: .semibold))
-                            Text("Back")
-                                .font(.system(size: 17, weight: .regular))
-                        }
-                        .foregroundStyle(RLColor.rlBlue)
-                    }
-                }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        viewModel.toggleWishlist(for: bundle.id)
-                        RLHaptics.selection()
-                    } label: {
-                        Image(systemName: viewModel.isWishlisted(id: bundle.id) ? "heart.fill" : "heart")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(viewModel.isWishlisted(id: bundle.id) ? Color.red : RLColor.labelBase)
-                    }
-                }
-            }
-            .sheet(item: $viewModel.selectedDetailItem) { item in
-                ItemDetailSheet(item: item)
-                    .presentationDetents([.fraction(0.80), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(.clear)
-            }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
-    }
-
-    private func calculateTotalValue() -> Int {
-        bundle.price + (bundle.contents.count * 200)
+        .preferredColorScheme(viewModel.colorScheme)
     }
 }
 
-// MARK: - Item Detail Sheet (Pure Liquid Glass Modal)
+
 
 public struct ItemDetailSheet: View {
-    public let item: ShopItem
     @EnvironmentObject private var viewModel: ShopViewModel
+    @Environment(\.themeTokens) private var tokens
     @Environment(\.dismiss) private var dismiss
-
-    public init(item: ShopItem) {
-        self.item = item
-    }
-
+    public let item: ShopItem
+    public init(item: ShopItem) { self.item = item }
     public var body: some View {
-        ZStack {
-            LiquidGlassBackgroundView()
-
-            VStack(spacing: 0) {
-                HStack {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(RLColor.rarityColor(for: item.rarity))
-                            .frame(width: 8, height: 8)
-
-                        Text(item.rarity.displayName.uppercased())
-                            .font(.system(size: 11, weight: .black))
-                            .foregroundStyle(RLColor.rarityColor(for: item.rarity))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(RLColor.rarityColor(for: item.rarity).opacity(0.4), lineWidth: 1))
-
-                    if let paint = item.paint {
-                        PaintChipView(paint: paint)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(RLColor.labelTertiary)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-
-                ScrollView {
-                    VStack(spacing: 20) {
-                        ZStack {
-                            RadialGradient(
-                                colors: [
-                                    RLColor.rarityColor(for: item.rarity).opacity(0.45),
-                                    Color.clear
-                                ],
-                                center: .center,
-                                startRadius: 10,
-                                endRadius: 140
-                            )
-                            .frame(height: 220)
-
-                            ItemImageView(item: item, maxDimension: 180)
-                                .shadow(color: RLColor.rarityColor(for: item.rarity).opacity(0.6), radius: 20)
-                        }
-                        .frame(height: 220)
-
-                        VStack(spacing: 4) {
-                            Text(item.name)
-                                .font(.system(size: 22, weight: .black))
-                                .foregroundStyle(RLColor.labelBase)
-
-                            Text(item.type.uppercased())
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(RLColor.labelSecondary)
-                                .tracking(1)
-
-                            CreditBadgeView(price: item.price, fontSize: 16, iconSize: 13)
-                                .padding(.top, 6)
-                        }
-
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                            attributeCard(title: "SECTION", value: item.category?.uppercased() ?? "ITEM SHOP")
-                            attributeCard(title: "RESET", value: "Today 21:00 UTC")
-                            attributeCard(title: "SLOT TYPE", value: item.type)
-                            attributeCard(title: "RARITY", value: item.rarity.displayName)
-                        }
-                        .padding(.horizontal, 16)
-
-                        // Bundle Contents Breakdown Section
-                        if !item.contents.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    Text("ITEMS INCLUDED IN THIS BUNDLE")
-                                        .font(.system(size: 11, weight: .black))
-                                        .foregroundStyle(RLColor.rlOrange)
-                                        .tracking(0.5)
-
-                                    Spacer()
-
-                                    Text("\(item.contents.count) ITEMS")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(RLColor.labelSecondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(RLColor.rlOrange.opacity(0.12), in: Capsule())
-                                }
-
-                                VStack(spacing: 8) {
-                                    ForEach(item.contents) { subItem in
-                                        BundleSubItemDetailCard(subItem: subItem)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-
-                        VStack(spacing: 12) {
-                            Button {
-                                viewModel.toggleWishlist(for: item.id)
-                                RLHaptics.mediumImpact()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: viewModel.isWishlisted(id: item.id) ? "heart.slash.fill" : "heart.fill")
-                                        .font(.system(size: 14, weight: .bold))
-
-                                    Text(viewModel.isWishlisted(id: item.id) ? "Remove from Wishlist" : "Add to Wishlist")
-                                        .font(.system(size: 15, weight: .bold))
-                                }
-                                .foregroundStyle(Color.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                                .background(
-                                    LinearGradient(
-                                        colors: viewModel.isWishlisted(id: item.id) ?
-                                        [Color.red.opacity(0.85), Color.red.opacity(0.65)] :
-                                        [RLColor.rlBlue, RLColor.rlBlue.opacity(0.75)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .shadow(color: (viewModel.isWishlisted(id: item.id) ? Color.red : RLColor.rlBlue).opacity(0.4), radius: 8)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                dismiss()
-                            } label: {
-                                Text("Close")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(RLColor.labelSecondary)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 44)
-                                    .background(.ultraThinMaterial)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                    }
-                }
-            }
+        NavigationStack {
+            ScrollView { VStack(alignment: .leading, spacing: 20) {
+                ItemImageView(item: item, maxDimension: 280).frame(maxWidth: .infinity).frame(height: 250).background(Color(hex: "000000"), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                VStack(alignment: .leading, spacing: 7) { Text(item.displayTitle).font(.title2.weight(.semibold)); Text(item.paint.map { "\(item.type) · \($0)" } ?? item.type).font(.subheadline).foregroundStyle(tokens.labelSecondary); HStack { RarityBadgeView(rarity: item.rarity); Spacer(); if item.price > 0 { CreditBadgeView(price: item.price, fontSize: 18, iconSize: 14) } } }
+                Divider()
+                Button(viewModel.isWishlisted(id: item.id) ? "Remove from Wishlist" : "Save to Wishlist") { viewModel.toggleWishlist(for: item.id) }.buttonStyle(.borderedProminent).tint(RLColor.rlBlue)
+            }.padding(20) }
+            .background(LiquidGlassBackgroundView().ignoresSafeArea())
+            .navigationTitle("Item")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
-    }
-
-    private func attributeCard(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 10, weight: .black))
-                .foregroundStyle(RLColor.labelTertiary)
-                .tracking(0.5)
-
-            Text(value)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(RLColor.labelBase)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-        )
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(viewModel.colorScheme)
     }
 }
-
-

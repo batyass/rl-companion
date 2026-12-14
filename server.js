@@ -1,7 +1,6 @@
-// RL Shop - tiny static server with a /api/shop endpoint.
-// Serves the built React app from app/dist when present, plus the fetched
-// game data from tools/fetch-shop/out/. Falls back to bundled demo data
-// if the fetch hasn't been run yet.
+// RL Companion - tiny static server with a /api/shop endpoint.
+// Serves the built React app from app/dist when present, and the shop snapshot
+// from app/public/shop.json (written by tools/fetch-shop/fetch-itemshop.py).
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -9,6 +8,7 @@ const { installAutoRefresh } = require("./tools/fetch-shop/auto-refresh.mjs");
 
 const ROOT = __dirname;
 const APP_DIST = path.join(ROOT, "app", "dist");
+const SHOP_FILE = path.join(ROOT, "app", "public", "shop.json");
 const PORT = process.env.PORT || 4173;
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -19,25 +19,19 @@ const MIME = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".webp": "image/webp",
+  ".avif": "image/avif",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".pwa": "application/manifest+json",
   ".webmanifest": "application/manifest+json",
 };
 
-const SHOP_SOURCES = [
-  path.join(ROOT, "tools", "fetch-shop", "out", "shop.json"),
-  path.join(ROOT, "data", "shop.json"),
-];
-
 function readShop() {
-  for (const file of SHOP_SOURCES) {
-    try {
-      return JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch (_) {
-      /* try next source */
-    }
+  try {
+    return JSON.parse(fs.readFileSync(SHOP_FILE, "utf8"));
+  } catch (_) {
+    return null;
   }
-  return null;
 }
 
 http
@@ -48,7 +42,7 @@ http
       const shop = readShop();
       if (!shop) {
         res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "no fetched shop data yet — run tools/fetch-shop" }));
+        res.end(JSON.stringify({ error: "no shop data yet — run tools/fetch-shop/fetch-itemshop.py" }));
         return;
       }
       res.writeHead(200, {
@@ -59,31 +53,14 @@ http
       return;
     }
 
-    // Let the frontend hot-reload by serving the raw catalogue too.
-    if (url.pathname === "/api/catalogue") {
-      const file = path.join(ROOT, "tools", "fetch-shop", "out", "catalogue.json");
-      try {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(fs.readFileSync(file));
-      } catch (_) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "no catalogue yet" }));
-      }
-      return;
-    }
-
     // Static files: serve the built React app from app/dist, falling back to
-    // repo-root static files (demo assets, manifest, icon).
-    // The shop data references repo-root paths (tools/fetch-shop/out/img/...,
-    // data/img/...), so those must resolve outside app/dist even in prod.
+    // repo-root static files (legacy page, demo assets, manifest, icon).
     const hasApp = fs.existsSync(APP_DIST);
     const pathname = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
     const rel = pathname.replace(/^\/+/, "");
     let filePath;
     if (pathname === "/index.html") {
       filePath = hasApp ? path.join(APP_DIST, "index.html") : path.join(ROOT, "index.html");
-    } else if (hasApp && (rel.startsWith("tools/") || rel.startsWith("data/"))) {
-      filePath = path.join(ROOT, rel);
     } else {
       filePath = hasApp ? path.join(APP_DIST, pathname) : path.join(ROOT, pathname);
     }
@@ -111,8 +88,8 @@ http
     });
   })
   .listen(PORT, "127.0.0.1", () => {
-    console.log(`RL Shop server running at http://127.0.0.1:${PORT}`);
-    // Re-run the fetch pipeline in the background whenever the shop data
-    // goes stale, so the site refreshes itself daily without cron.
+    console.log(`RL Companion server running at http://127.0.0.1:${PORT}`);
+    // Re-run the fetch in the background when the shop data goes stale, so the
+    // site refreshes itself daily without cron.
     installAutoRefresh();
   });

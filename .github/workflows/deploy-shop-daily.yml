@@ -1,30 +1,27 @@
-# Daily GitHub Pages redeploy: re-fetch the RL shop and publish a fresh
-# rotation, because the Pages site is a static snapshot that never updates
-# on its own (see README → "Static-hosting caveat").
+# Daily GitHub Pages redeploy: fetch the RL shop from itemshop.gg and publish
+# a fresh rotation, because the Pages site is a static snapshot that never
+# updates on its own (see README -> "Static-hosting caveat").
 #
-# The in-game shop rotates every day at 21:00 in France (Europe/Paris). In
-# UTC that is 19:00 during summer (CEST, UTC+2) and 20:00 during winter
-# (CET, UTC+1). Because a fixed UTC cron can't follow the DST switch, we run
-# ~10 minutes after BOTH possible rotation times; whichever run fires after
-# that day's rotation always has the fresh shop, and the other is an
-# idempotent redeploy of the same data. Actions cron can also start up to
-# ~15 min late under load, so the 10-minute buffer is enough.
+# The in-game shop rotates every day at 21:00 in France (Europe/Paris). In UTC
+# that is 19:00 during summer (CEST, UTC+2) and 20:00 during winter (CET,
+# UTC+1). Checking hourly means a run always lands shortly after the rotation,
+# whatever the season. Most runs see the same rotation and are skipped by
+# check-unchanged.py, which compares the fresh fetch with the live site.
 #
-# One-time repo setting required: Settings → Actions → General → Workflow
-# permissions → "Read and write permissions", so the default GITHUB_TOKEN
-# may push to the gh-pages branch. (Alternative: a fine-grained PAT with
-# Contents read/write on this repo, stored as a GH_TOKEN secret, used in the
-# remote URL below instead of GITHUB_TOKEN.)
+# The data source is the public itemshop.gg API
+# (https://itemshop.gg/api/v1/shop/rocket-league): no key, 30 requests a minute.
 #
-# Fail-safe: if rlshop.gg is unreachable, the fetch step fails and gh-pages
-# keeps the last good rotation until the next successful run.
+# One-time repo setting required: Settings -> Actions -> General -> Workflow
+# permissions -> "Read and write permissions", so the default GITHUB_TOKEN
+# may push to the gh-pages branch.
+#
+# Fail-safe: fetch-itemshop.py exits non-zero on any error and never replaces
+# a good shop.json with a failed answer, so the publish step is skipped and
+# gh-pages keeps the last good rotation.
 name: Daily shop deploy
 
 on:
   schedule:
-    # Check hourly so a delayed/suspended scheduled event cannot leave the
-    # static Pages snapshot stale. The workflow skips publishing when the
-    # fetched rotation is unchanged.
     - cron: "10 * * * *"
   workflow_dispatch:
 
@@ -58,11 +55,10 @@ jobs:
         working-directory: app
         run: npm ci
 
-      - name: Fetch today's shop from rlshop.gg
-        # Public endpoints, no Epic login needed. Writes
-        # tools/fetch-shop/out/shop.json + out/img/ (paths are resolved
-        # relative to the script itself, so this works from the repo root).
-        run: python3 tools/fetch-shop/fetch-rlshop.py
+      - name: Fetch today's shop from itemshop.gg
+        # Public endpoint, no key needed. Writes app/public/shop.json
+        # atomically; exits non-zero on failure without touching the file.
+        run: python3 tools/fetch-shop/fetch-itemshop.py
 
       - name: Check if the shop changed since the last deploy
         # Most runs see the *same* rotation (the shop changes once a day), so
