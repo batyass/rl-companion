@@ -11,6 +11,11 @@ for how long, and at what price — without launching the game.
 - Groups items into the shop sections of the current rotation (Featured Shop,
   Shop, Supersonic Customs, Bundles, RLCS, and the active collabs).
 - Search, filter by type/paint/rarity, and save favorites in the browser.
+- **Bundle price planner** (`app/src/planner.js`): reads a saved shop snapshot,
+  parses text bundle prices (`"200–700 Credits each"`), lists bundle contents
+  and paint variants, discounts numeric bundles by the estimated value of
+  owned items, and finds the cheapest set of bundles/items to get the wanted
+  items, converted to fixed Credit packs.
 - Installs as a progressive web app (home-screen icon, offline shell).
 - There is also a native SwiftUI version in [`ios/`](ios/).
 
@@ -93,10 +98,11 @@ bottom bar, install flow, parallax, data helpers).
 ├── app/                        React + Vite web app
 │   ├── public/
 │   │   ├── shop.json           last-good shop snapshot (committed)
-│   │   ├── rl-art/             item art for the offline demo seed
+│   │   ├── rl-art/             original placeholder art for the demo seed
 │   │   └── icons/, splash/     PWA icons and iOS launch screens
 │   ├── src/
 │   │   ├── App.jsx             main screen: shop, search, filters, modal
+│   │   ├── planner.js          bundle price planner (pure JS, no React)
 │   │   ├── data.js             demo seed + shop vocabulary helpers
 │   │   ├── components/         Sidebar, BottomBar, InstallApp, ui/
 │   │   ├── hooks/              useInstallPrompt, useParallax
@@ -109,10 +115,11 @@ bottom bar, install flow, parallax, data helpers).
 │   ├── fetch-itemshop.py       itemshop.gg API -> app/public/shop.json
 │   ├── check-unchanged.py      deploy workflow helper
 │   └── auto-refresh.mjs        refresh when the snapshot is stale
+├── tools/generate-placeholder-art.mjs   draws the original placeholder art
 ├── tools/deploy-pages.sh       build + publish to the gh-pages branch
 ├── .github/workflows/          "Daily shop deploy" workflow
 ├── ios/                        native SwiftUI app (Xcode project)
-├── docs/                       screenshots and design notes
+├── docs/                       design notes and plans
 └── index.html, app.js, styles.css   older static version of the site
 ```
 
@@ -158,37 +165,33 @@ started answering `HTTP 403 Forbidden`. It now uses the itemshop.gg API.
 ## Native iOS app (optional)
 
 `ios/RLCompanion.xcodeproj` is a SwiftUI app with its own bundled
-`ios/RLCompanion/shop.json` and item art under `ios/RLCompanion/shop-img/`.
-Open it in Xcode and run it on a simulator. It is not part of the web build
-or of the test suite, and it does not use the web fetcher.
+`ios/RLCompanion/shop.json`. Its bundled game art was removed from
+`Assets.xcassets/`, so items show without images there. Open it in Xcode and run it on a simulator. It is not
+part of the web build or of the test suite, and it does not use the web
+fetcher.
 
-## Credits and licence
+## Licence
 
-- **Web app, UI, iOS app, tests, server and fetcher** (everything under
-  `app/`, `ios/`, `server.js`, `tools/` and `.github/`) are Yassir's own work.
+The code in this repository is **MIT-licensed** (see [`LICENSE`](LICENSE)):
+the React web app, the planner, the tests, the server, the fetcher and the
+iOS app are Yassir's own work.
+
+- **Item art** (`app/public/rl-art/`, `data/img/`) is **original placeholder
+  art**: simple geometric shapes drawn by `tools/generate-placeholder-art.mjs`
+  from each item's rarity, type and paint. No game artwork is stored or
+  redistributed in this repository.
 - **Shop data:** comes from the public API of [itemshop.gg](https://itemshop.gg)
   (docs: <https://itemshop.gg/developers>). itemshop.gg is a fan-made site,
   not affiliated with Epic Games or Psyonix. Its API terms ask for a visible
   "Data from itemshop.gg" link wherever the data is shown; the app footer has
-  it.
+  it. The live shop snapshot hotlinks item images from itemshop.gg's CDN at
+  runtime; those images are not part of this repository.
 - **Earlier approach (removed):** the first version of this project fetched
-  the shop by scraping [rlshop.gg](https://rlshop.gg), a demo site built on
-  [dank/rlapi](https://github.com/dank/rlapi) — a community
-  reverse-engineering of Rocket League's internal API. `dank/rlapi` is
-  published under the **MIT licence**. The rlshop.gg website itself has no
-  public licence I could find; its footer shows a Privacy Policy and Terms of
-  Service, and copyright in the game material belongs to Epic Games.
-- **What is left from that earlier approach:** no code was copied from
-  rlshop.gg or rlapi, and the old scraper and its scripts were deleted from
-  the tree when the data source changed (they remain in git history only).
-  Two things still in the repo came from that pipeline and are kept as
-  offline samples, not as live data: the demo seed in `app/src/data.js`
-  (shop entries mirrored from rlshop.gg in August 2026) with its artwork in
-  `app/public/rl-art/`, and the iOS app's own bundled snapshot
-  (`ios/RLCompanion/shop.json` and `ios/RLCompanion/shop-img/`). The web app's
-  live snapshot `app/public/shop.json` comes only from itemshop.gg.
-- **Item art** is artwork from the game. Rocket League and its assets are
-  the property of Psyonix / Epic Games. This project is not affiliated with
-  or endorsed by them.
+  the shop by scraping [rlshop.gg](https://rlshop.gg). The old scraper, its
+  scripts, its sample artwork and the iOS bundled art were deleted from the
+  tree; the retained demo seed in `app/src/data.js` is a small sample of shop
+  entries. Rocket League and its assets are the property of Psyonix / Epic
+  Games. This project is not affiliated with or endorsed by them.
 - **Third-party UI libraries** in `app/package.json` keep their own licences
-  (React, Vite, three.js and others, all open source).
+  (React, Vite, three.js and others, all open source). The React Bits glass
+  components in `app/src/reactbits/` keep their upstream licence.
