@@ -214,11 +214,11 @@ function CompanionWidget({ mobile = false }) {
             Chat with the RL Companion bot on your favorite messenger. Deals, shop alerts and rank tracking — straight from spectrum-ts.
           </p>
           <div className="companion-actions">
-            <a className="companion-option imessage" href="sms:+10000000000&body=Hey%20RL%20Companion!">
+            <a className="companion-option imessage" href="sms:?body=Hey%20RL%20Companion!">
               <MessageIcon kind="imessage" />
               <span>iMessage<br /><small>Blue bubble vibes</small></span>
             </a>
-            <a className="companion-option whatsapp" href="https://wa.me/10000000000" target="_blank" rel="noreferrer">
+            <a className="companion-option whatsapp" href="https://wa.me/?text=Hey%20RL%20Companion!" target="_blank" rel="noreferrer">
               <MessageIcon kind="whatsapp" />
               <span>WhatsApp<br /><small>Chat anywhere</small></span>
             </a>
